@@ -1,16 +1,562 @@
 """Instruction encoding dispatch for the Thumb assembler."""
 
+from typing import Callable, Dict, List, Optional, Tuple
+
 from tools.asm.directives import write_item as write_data_item
-from tools.asm.layout import Assembler, Item
+from tools.asm.errors import ErrorCollector
+from tools.asm.expr import evaluate
+from tools.asm.layout import Assembler, Item, base_mnemonic
+
+REGISTERS = {
+    "r0": 0,
+    "r1": 1,
+    "r2": 2,
+    "r3": 3,
+    "r4": 4,
+    "r5": 5,
+    "r6": 6,
+    "r7": 7,
+    "r8": 8,
+    "r9": 9,
+    "sb": 9,
+    "r10": 10,
+    "sl": 10,
+    "r11": 11,
+    "fp": 11,
+    "ip": 12,
+    "r12": 12,
+    "sp": 13,
+    "r13": 13,
+    "lr": 14,
+    "r14": 14,
+    "pc": 15,
+    "r15": 15,
+}
+
+MISSING_SUFFIX = {
+    "and": "ands",
+    "orr": "orrs",
+    "eor": "eors",
+    "lsl": "lsls",
+    "lsr": "lsrs",
+    "asr": "asrs",
+    "ror": "rors",
+    "adc": "adcs",
+    "sbc": "sbcs",
+    "rsb": "rsbs",
+    "neg": "negs",
+    "mul": "muls",
+    "mvn": "mvns",
+}
+
+EXCLUDED_INSTRUCTIONS = {
+    "bkpt",
+    "cpsid",
+    "cpsie",
+    "mrs",
+    "msr",
+    "dmb",
+    "dsb",
+    "isb",
+    "wfi",
+    "wfe",
+    "sev",
+    "yield",
+    "udf",
+    "rev16",
+    "revsh",
+}
+
+Handler = Callable[[Assembler, Item], None]
+
+
+def _check_count(asm: Assembler, item: Item, allowed: Tuple[int, ...]) -> bool:
+    """Report a wrong operand count and return whether the count is allowed."""
+    if len(item.operands) not in allowed:
+        asm.errors.add_error(asm.file, item.line, "wrong operand count")
+        return False
+    return True
+
+
+def _parse_register(asm: Assembler, item: Item, text: str) -> Optional[int]:
+    """Convert one register operand to its 4-bit number."""
+    name = text.strip().lower()
+    register = REGISTERS.get(name)
+    if register is None:
+        asm.errors.add_error(asm.file, item.line, f"unknown register: {text.strip()}")
+        return None
+    return register
+
+
+def _registers(asm: Assembler, item: Item, count: int) -> Optional[List[int]]:
+    """Parse an exact number of register operands."""
+    if not _check_count(asm, item, (count,)):
+        return None
+    result: List[int] = []
+    for operand in item.operands:
+        register = _parse_register(asm, item, operand)
+        if register is None:
+            return None
+        result.append(register)
+    return result
+
+
+def _is_immediate(text: str) -> bool:
+    """Return True when operand text is a number or numeric expression."""
+    token = text.strip()
+    if token.startswith("#"):
+        return True
+    ignored = ErrorCollector()
+
+    def reject_symbol(name: str) -> int:
+        """Reject symbol-only text so registers are not mistaken for immediates."""
+        ignored.add_error("", 0, f"symbol in immediate: {name}")
+        return 0
+
+    evaluate(token, 0, reject_symbol, "", 0, ignored)
+    return not ignored.has_errors()
+
+
+def _immediate_value(
+    asm: Assembler, item: Item, text: str, require_hash: bool = True
+) -> Optional[int]:
+    """Evaluate one immediate operand with the current item's location counter."""
+    token = text.strip()
+    if require_hash and not token.startswith("#"):
+        asm.errors.add_error(asm.file, item.line, "immediate must start with '#'")
+        return None
+    if token.startswith("#"):
+        token = token[1:].strip()
+    before = len(asm.errors.errors)
+    dot = asm.sections[item.section].base + item.offset
+    resolver = asm.symbols.make_resolver(item.line, asm.file, asm.errors, False)
+    value = evaluate(token, dot, resolver, asm.file, item.line, asm.errors)
+    if len(asm.errors.errors) > before:
+        return None
+    return value
+
+
+def _check_range(asm: Assembler, item: Item, value: int, minimum: int, maximum: int) -> bool:
+    """Check an immediate before masking it into an encoded field."""
+    if value < minimum or value > maximum:
+        asm.errors.add_error(
+            asm.file,
+            item.line,
+            f"immediate out of range: {value} (range {minimum}..{maximum})",
+        )
+        return False
+    return True
+
+
+def _check_multiple(asm: Assembler, item: Item, value: int, multiple: int) -> bool:
+    """Check that a scaled immediate is a valid multiple."""
+    if value % multiple != 0:
+        asm.errors.add_error(
+            asm.file, item.line, f"immediate must be a multiple of {multiple}: {value}"
+        )
+        return False
+    return True
+
+
+def _require_low(asm: Assembler, item: Item, register: int, text: str) -> bool:
+    """Require a low register (r0-r7) for the current encoding."""
+    if register > 7:
+        asm.errors.add_error(
+            asm.file, item.line, f"high register where low is required: {text.strip()}"
+        )
+        return False
+    return True
+
+
+def _halfword(base: int, fields: int = 0) -> int:
+    """Combine an instruction base with masked fields into one halfword."""
+    return (base | fields) & 0xFFFF
+
+
+def _write_halfword(asm: Assembler, item: Item, halfword: int) -> None:
+    """Write one little-endian instruction halfword into its section."""
+    section = asm.sections[item.section]
+    section.data[item.offset : item.offset + 2] = bytes(
+        [halfword & 0xFF, (halfword >> 8) & 0xFF]
+    )
+
+
+def _encode_movs(asm: Assembler, item: Item) -> None:
+    """Encode movs Rd, #imm8 or movs Rd, Rm as lsls Rd, Rm, #0."""
+    if len(item.operands) == 2:
+        if _is_immediate(item.operands[1]):
+            rd = _parse_register(asm, item, item.operands[0])
+            if rd is None or not _require_low(asm, item, rd, item.operands[0]):
+                return
+            imm = _immediate_value(asm, item, item.operands[1])
+            if imm is None or not _check_range(asm, item, imm, 0, 255):
+                return
+            # Bits 10..8 hold the low destination register; bits 7..0 hold imm8.
+            _write_halfword(asm, item, _halfword(0x2000, (rd << 8) | (imm & 0xFF)))
+            return
+        registers = _registers(asm, item, 2)
+        if registers is None:
+            return
+        rd, rm = registers
+        if not _require_low(asm, item, rd, item.operands[0]):
+            return
+        if not _require_low(asm, item, rm, item.operands[1]):
+            return
+        # Bits 5..3 hold Rm and bits 2..0 hold Rd for lsls with imm5 = 0.
+        _write_halfword(asm, item, _halfword(0x0000, (rm << 3) | rd))
+        return
+    _check_count(asm, item, (2,))
+
+
+def _encode_mov(asm: Assembler, item: Item) -> None:
+    """Encode the high-register mov Rd, Rm form."""
+    if not _check_count(asm, item, (2,)):
+        return
+    if _is_immediate(item.operands[1]):
+        asm.errors.add_error(asm.file, item.line, "use movs")
+        return
+    registers = _registers(asm, item, 2)
+    if registers is None:
+        return
+    rd, rm = registers
+    # Bit 7 extends Rd with D, bits 6..3 hold Rm4, and bits 2..0 hold Rdn3.
+    fields = (((rd >> 3) & 1) << 7) | ((rm & 0xF) << 3) | (rd & 7)
+    _write_halfword(asm, item, _halfword(0x4600, fields))
+
+
+def _encode_adds_subs(asm: Assembler, item: Item, subtract: bool) -> None:
+    """Encode adds/subs register and immediate forms for low registers."""
+    register_base = 0x1A00 if subtract else 0x1800
+    imm3_base = 0x1E00 if subtract else 0x1C00
+    imm8_base = 0x3800 if subtract else 0x3000
+    operands = item.operands
+
+    if len(operands) == 2:
+        if _is_immediate(operands[1]):
+            rd = _parse_register(asm, item, operands[0])
+            if rd is None or not _require_low(asm, item, rd, operands[0]):
+                return
+            imm = _immediate_value(asm, item, operands[1])
+            if imm is None or not _check_range(asm, item, imm, 0, 255):
+                return
+            # Bits 10..8 hold Rdn and bits 7..0 hold imm8.
+            _write_halfword(asm, item, _halfword(imm8_base, (rd << 8) | (imm & 0xFF)))
+            return
+        registers = _registers(asm, item, 2)
+        if registers is None:
+            return
+        rdn, rm = registers
+        if not _require_low(asm, item, rdn, operands[0]):
+            return
+        if not _require_low(asm, item, rm, operands[1]):
+            return
+        # Bits 8..6 hold Rm, bits 5..3 hold Rn, and bits 2..0 hold Rd.
+        fields = (rm << 6) | (rdn << 3) | rdn
+        _write_halfword(asm, item, _halfword(register_base, fields))
+        return
+
+    if len(operands) == 3:
+        if _is_immediate(operands[2]):
+            rd = _parse_register(asm, item, operands[0])
+            rn = _parse_register(asm, item, operands[1])
+            if rd is None or rn is None:
+                return
+            if not _require_low(asm, item, rd, operands[0]):
+                return
+            if not _require_low(asm, item, rn, operands[1]):
+                return
+            imm = _immediate_value(asm, item, operands[2])
+            if imm is None:
+                return
+            if rd == rn:
+                if not _check_range(asm, item, imm, 0, 255):
+                    return
+                # Bits 10..8 hold Rdn and bits 7..0 hold imm8.
+                fields = (rd << 8) | (imm & 0xFF)
+                _write_halfword(asm, item, _halfword(imm8_base, fields))
+                return
+            if not _check_range(asm, item, imm, 0, 7):
+                return
+            # Bits 8..6 hold imm3, bits 5..3 hold Rn, and bits 2..0 hold Rd.
+            fields = ((imm & 7) << 6) | (rn << 3) | rd
+            _write_halfword(asm, item, _halfword(imm3_base, fields))
+            return
+        registers = _registers(asm, item, 3)
+        if registers is None:
+            return
+        rd, rn, rm = registers
+        for value, text in zip(registers, operands):
+            if not _require_low(asm, item, value, text):
+                return
+        # Bits 8..6 hold Rm, bits 5..3 hold Rn, and bits 2..0 hold Rd.
+        fields = (rm << 6) | (rn << 3) | rd
+        _write_halfword(asm, item, _halfword(register_base, fields))
+        return
+    _check_count(asm, item, (2, 3))
+
+
+def _encode_sp_adjust(asm: Assembler, item: Item, base: int, text: str) -> None:
+    """Encode add sp, #imm or sub sp, #imm with a scaled 7-bit field."""
+    imm = _immediate_value(asm, item, text)
+    if imm is None or not _check_range(asm, item, imm, 0, 508):
+        return
+    if not _check_multiple(asm, item, imm, 4):
+        return
+    # Bits 6..0 hold imm7, which is the byte offset divided by four.
+    _write_halfword(asm, item, _halfword(base, (imm // 4) & 0x7F))
+
+
+def _encode_add(asm: Assembler, item: Item) -> None:
+    """Encode add without an s suffix, including sp and pc forms."""
+    operands = item.operands
+    if len(operands) == 2:
+        if _is_immediate(operands[1]):
+            rd = _parse_register(asm, item, operands[0])
+            if rd is None:
+                return
+            if rd == 13:
+                _encode_sp_adjust(asm, item, 0xB000, operands[1])
+            else:
+                asm.errors.add_error(asm.file, item.line, "use adds")
+            return
+        registers = _registers(asm, item, 2)
+        if registers is None:
+            return
+        rdn, rm = registers
+        # Bit 7 extends Rdn with DN, bits 6..3 hold Rm4, and bits 2..0 hold Rdn3.
+        fields = (((rdn >> 3) & 1) << 7) | ((rm & 0xF) << 3) | (rdn & 7)
+        _write_halfword(asm, item, _halfword(0x4400, fields))
+        return
+
+    if len(operands) == 3:
+        if _is_immediate(operands[2]):
+            rd = _parse_register(asm, item, operands[0])
+            base_register = _parse_register(asm, item, operands[1])
+            if rd is None or base_register is None:
+                return
+            if rd == 13 and base_register == 13:
+                _encode_sp_adjust(asm, item, 0xB000, operands[2])
+                return
+            if base_register in (13, 15):
+                if not _require_low(asm, item, rd, operands[0]):
+                    return
+                imm = _immediate_value(asm, item, operands[2])
+                if imm is None or not _check_range(asm, item, imm, 0, 1020):
+                    return
+                if not _check_multiple(asm, item, imm, 4):
+                    return
+                encoding_base = 0xA800 if base_register == 13 else 0xA000
+                # Bits 10..8 hold Rd and bits 7..0 hold the word offset imm8.
+                _write_halfword(
+                    asm, item, _halfword(encoding_base, (rd << 8) | ((imm // 4) & 0xFF))
+                )
+                return
+            asm.errors.add_error(asm.file, item.line, "use adds")
+            return
+
+        registers = _registers(asm, item, 3)
+        if registers is None:
+            return
+        rd, rn, rm = registers
+        if rd == rn:
+            source = rm
+        elif rd == rm and rn == 13:
+            source = rn
+        else:
+            asm.errors.add_error(
+                asm.file,
+                item.line,
+                "add register operands require Rd == Rn or add rD, sp, rD",
+            )
+            return
+        # Bit 7 extends Rdn with DN, bits 6..3 hold Rm4, and bits 2..0 hold Rdn3.
+        fields = (((rd >> 3) & 1) << 7) | ((source & 0xF) << 3) | (rd & 7)
+        _write_halfword(asm, item, _halfword(0x4400, fields))
+        return
+    _check_count(asm, item, (2, 3))
+
+
+def _encode_sub(asm: Assembler, item: Item) -> None:
+    """Encode sub without an s suffix; only sp forms are available."""
+    operands = item.operands
+    if len(operands) == 2:
+        if _is_immediate(operands[1]):
+            rd = _parse_register(asm, item, operands[0])
+            if rd is None:
+                return
+            if rd == 13:
+                _encode_sp_adjust(asm, item, 0xB080, operands[1])
+            else:
+                asm.errors.add_error(asm.file, item.line, "use subs")
+            return
+        asm.errors.add_error(asm.file, item.line, "use subs")
+        return
+    if len(operands) == 3:
+        if _is_immediate(operands[2]):
+            rd = _parse_register(asm, item, operands[0])
+            rn = _parse_register(asm, item, operands[1])
+            if rd is None or rn is None:
+                return
+            if rd == 13 and rn == 13:
+                _encode_sp_adjust(asm, item, 0xB080, operands[2])
+            else:
+                asm.errors.add_error(asm.file, item.line, "use subs")
+            return
+        asm.errors.add_error(asm.file, item.line, "use subs")
+        return
+    _check_count(asm, item, (2, 3))
+
+
+def _encode_cmp(asm: Assembler, item: Item) -> None:
+    """Encode cmp with an immediate or two registers."""
+    if not _check_count(asm, item, (2,)):
+        return
+    if _is_immediate(item.operands[1]):
+        rn = _parse_register(asm, item, item.operands[0])
+        if rn is None or not _require_low(asm, item, rn, item.operands[0]):
+            return
+        imm = _immediate_value(asm, item, item.operands[1])
+        if imm is None or not _check_range(asm, item, imm, 0, 255):
+            return
+        # Bits 10..8 hold Rn and bits 7..0 hold imm8.
+        _write_halfword(asm, item, _halfword(0x2800, (rn << 8) | (imm & 0xFF)))
+        return
+    registers = _registers(asm, item, 2)
+    if registers is None:
+        return
+    rn, rm = registers
+    if rn <= 7 and rm <= 7:
+        # Bits 5..3 hold Rm and bits 2..0 hold Rn for the low-register form.
+        _write_halfword(asm, item, _halfword(0x4280, (rm << 3) | rn))
+        return
+    # Bit 7 extends Rn with N, bits 6..3 hold Rm4, and bits 2..0 hold Rn3.
+    fields = (((rn >> 3) & 1) << 7) | ((rm & 0xF) << 3) | (rn & 7)
+    _write_halfword(asm, item, _halfword(0x4500, fields))
+
+
+def _encode_shift(asm: Assembler, item: Item, base: int, one_based: bool) -> None:
+    """Encode lsls, lsrs, or asrs with an immediate shift amount."""
+    if not _check_count(asm, item, (3,)):
+        return
+    rd = _parse_register(asm, item, item.operands[0])
+    rm = _parse_register(asm, item, item.operands[1])
+    if rd is None or rm is None:
+        return
+    if not _require_low(asm, item, rd, item.operands[0]):
+        return
+    if not _require_low(asm, item, rm, item.operands[1]):
+        return
+    minimum = 1 if one_based else 0
+    maximum = 32 if one_based else 31
+    imm = _immediate_value(asm, item, item.operands[2])
+    if imm is None or not _check_range(asm, item, imm, minimum, maximum):
+        return
+    # Bits 10..6 hold imm5, bits 5..3 hold Rm, and bits 2..0 hold Rd.
+    fields = ((imm & 0x1F) << 6) | (rm << 3) | rd
+    _write_halfword(asm, item, _halfword(base, fields))
+
+
+def _encode_svc(asm: Assembler, item: Item) -> None:
+    """Encode svc with an 8-bit immediate, with or without a leading #."""
+    if not _check_count(asm, item, (1,)):
+        return
+    imm = _immediate_value(asm, item, item.operands[0], require_hash=False)
+    if imm is None or not _check_range(asm, item, imm, 0, 255):
+        return
+    # Bits 7..0 hold the 8-bit service number.
+    _write_halfword(asm, item, _halfword(0xDF00, imm & 0xFF))
+
+
+def _encode_nop(asm: Assembler, item: Item) -> None:
+    """Encode nop."""
+    if not _check_count(asm, item, (0,)):
+        return
+    _write_halfword(asm, item, 0xBF00)
+
+
+def _encode_bx_blx(asm: Assembler, item: Item, base: int) -> None:
+    """Encode bx or blx with a 4-bit register number."""
+    if not _check_count(asm, item, (1,)):
+        return
+    rm = _parse_register(asm, item, item.operands[0])
+    if rm is None:
+        return
+    # Bits 6..3 hold the 4-bit Rm value.
+    _write_halfword(asm, item, _halfword(base, (rm & 0xF) << 3))
+
+
+def _encode_lsls(asm: Assembler, item: Item) -> None:
+    """Encode lsls with a five-bit immediate shift amount."""
+    _encode_shift(asm, item, 0x0000, False)
+
+
+def _encode_lsrs(asm: Assembler, item: Item) -> None:
+    """Encode lsrs with a one-based immediate where 32 is encoded as zero."""
+    _encode_shift(asm, item, 0x0800, True)
+
+
+def _encode_asrs(asm: Assembler, item: Item) -> None:
+    """Encode asrs with a one-based immediate where 32 is encoded as zero."""
+    _encode_shift(asm, item, 0x1000, True)
+
+
+def _encode_adds(asm: Assembler, item: Item) -> None:
+    """Encode adds."""
+    _encode_adds_subs(asm, item, False)
+
+
+def _encode_subs(asm: Assembler, item: Item) -> None:
+    """Encode subs."""
+    _encode_adds_subs(asm, item, True)
+
+
+def _encode_bx(asm: Assembler, item: Item) -> None:
+    """Encode bx."""
+    _encode_bx_blx(asm, item, 0x4700)
+
+
+def _encode_blx(asm: Assembler, item: Item) -> None:
+    """Encode blx."""
+    _encode_bx_blx(asm, item, 0x4780)
+
+
+HANDLERS: Dict[str, Handler] = {
+    "lsls": _encode_lsls,
+    "lsrs": _encode_lsrs,
+    "asrs": _encode_asrs,
+    "adds": _encode_adds,
+    "subs": _encode_subs,
+    "movs": _encode_movs,
+    "mov": _encode_mov,
+    "add": _encode_add,
+    "sub": _encode_sub,
+    "cmp": _encode_cmp,
+    "svc": _encode_svc,
+    "nop": _encode_nop,
+    "bx": _encode_bx,
+    "blx": _encode_blx,
+}
 
 
 def write_item(asm: Assembler, item: Item) -> None:
     """Write final bytes for one item during pass 2."""
-    if item.kind == "instr":
+    if item.kind != "instr":
+        write_data_item(asm, item)
+        return
+    mnemonic = base_mnemonic(item.mnemonic)
+    if mnemonic in EXCLUDED_INSTRUCTIONS:
+        asm.errors.add_error(asm.file, item.line, "instruction not in the course subset")
+        return
+    if mnemonic in MISSING_SUFFIX:
+        required = MISSING_SUFFIX[mnemonic]
         asm.errors.add_error(
             asm.file,
             item.line,
-            "instruction encoding not implemented until M2",
+            f"use '{required}' (ARMv6-M data-processing instructions set flags)",
         )
         return
-    write_data_item(asm, item)
+    handler = HANDLERS.get(mnemonic)
+    if handler is None:
+        asm.errors.add_error(asm.file, item.line, f"unknown mnemonic: {mnemonic}")
+        return
+    handler(asm, item)
