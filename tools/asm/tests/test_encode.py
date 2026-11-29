@@ -104,7 +104,6 @@ M4_CASES = [
 M4_ERRORS = [
     ("ldr r8, [pc, #0]", "high register where low is required: r8"),
     ("ldr r0, [pc, #3]", "pc-relative load out of range: offset 3 (range 0..1020)"),
-    ("ldr r0, [r1, #8]", "unsupported ldr form"),
     (
         "ldr r0, =1\n    .space 1400\n    .ltorg",
         "literal pool out of range: add .ltorg after this function",
@@ -145,6 +144,46 @@ M5A_ERRORS = [
     ("muls r0, r1, r2", "destination must equal a source register"),
     ("cmn r0, r1, r2", "wrong operand count"),
     ("sxth r8, r0", "high register where low is required: r8"),
+]
+
+M5B_CASES = [
+    ("ldr r0, [r1, r2]", 0x5888),
+    ("str r0, [r1, r2]", 0x5088),
+    ("ldrh r0, [r1, r2]", 0x5A88),
+    ("strh r0, [r1, r2]", 0x5288),
+    ("ldrb r0, [r1, r2]", 0x5C88),
+    ("strb r0, [r1, r2]", 0x5488),
+    ("ldrsb r0, [r1, r2]", 0x5688),
+    ("ldrsh r0, [r1, r2]", 0x5E88),
+    ("ldr r0, [r1]", 0x6808),
+    ("ldr r0, [r1, #8]", 0x6888),
+    ("str r0, [r1, #8]", 0x6088),
+    ("ldrb r0, [r1, #3]", 0x78C8),
+    ("strb r0, [r1, #3]", 0x70C8),
+    ("ldrh r0, [r1, #4]", 0x8888),
+    ("strh r0, [r1, #4]", 0x8088),
+    ("ldr r0, [sp, #16]", 0x9804),
+    ("str r0, [sp, #16]", 0x9004),
+    ("adr r0, target\n    .space 6\ntarget:\n    nop", 0xA001),
+    ("add r0, pc, #4", 0xA001),
+    ("stm r1!, {r0, r1}", 0xC103),
+    ("stm r1!, {r2-r4}", 0xC11C),
+    ("ldm r0, {r0, r1}", 0xC803),
+    ("ldm r1!, {r0, r2}", 0xC905),
+    ("ldmia r1!, {r0, r2}", 0xC905),
+]
+
+M5B_ERRORS = [
+    ("ldr r0, [r1, #3]", "immediate must be a multiple of 4: 3"),
+    ("str r0, [r1, #128]", "immediate out of range: 128 (range 0..124)"),
+    ("ldrsb r0, [r1, #0]", "only register offset exists"),
+    ("ldrsh r0, [r1]", "only register offset exists"),
+    ("ldr r0, [sp, r1]", "unsupported memory operand"),
+    ("str r0, [pc, #0]", "unsupported memory operand"),
+    ("stm r1, {r0, r1}", "stm write-back required: use Rn!"),
+    ("ldm r1!, {r0, r1}", "ldm write-back forbidden when Rn is in the list"),
+    ("ldm r1, {r0, r2}", "ldm write-back required when Rn is not in the list"),
+    ("ldr r8, [r1]", "high register where low is required: r8"),
 ]
 
 
@@ -250,6 +289,22 @@ class TestEncode(unittest.TestCase):
     def test_m5a_errors(self) -> None:
         """Check M5 register-op operand and register diagnostics."""
         for source, expected in M5A_ERRORS:
+            with self.subTest(source=source):
+                _, errors = assemble(source)
+                self.assertTrue(errors.has_errors())
+                self.assertIn(expected, messages(errors))
+
+    def test_m5b_instruction_table(self) -> None:
+        """Check M5 loads, stores, adr, and multiple-transfer encodings."""
+        for source, expected in M5B_CASES:
+            with self.subTest(source=source):
+                assembler, errors = assemble(source)
+                self.assertFalse(errors.has_errors(), messages(errors))
+                self.assertEqual(first_halfword(assembler), expected)
+
+    def test_m5b_errors(self) -> None:
+        """Check M5 memory-form and write-back diagnostics."""
+        for source, expected in M5B_ERRORS:
             with self.subTest(source=source):
                 _, errors = assemble(source)
                 self.assertTrue(errors.has_errors())

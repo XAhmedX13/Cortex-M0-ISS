@@ -104,6 +104,29 @@ DATA_PROCESSING_OPS = {
     "mvns": (15, False),
 }
 
+REGISTER_TRANSFER_BASES = {
+    "str": 0x5000,
+    "strh": 0x5200,
+    "strb": 0x5400,
+    "ldrsb": 0x5600,
+    "ldr": 0x5800,
+    "ldrh": 0x5A00,
+    "ldrb": 0x5C00,
+    "ldrsh": 0x5E00,
+}
+
+IMMEDIATE_TRANSFER_BASES = {
+    "str": 0x6000,
+    "ldr": 0x6800,
+    "strb": 0x7000,
+    "ldrb": 0x7800,
+    "strh": 0x8000,
+    "ldrh": 0x8800,
+}
+
+SP_TRANSFER_BASES = {"str": 0x9000, "ldr": 0x9800}
+SIGNED_LOADS = {"ldrsb", "ldrsh"}
+
 Handler = Callable[[Assembler, Item], None]
 
 
@@ -467,6 +490,31 @@ def _encode_add(asm: Assembler, item: Item) -> None:
     _check_count(asm, item, (2, 3))
 
 
+def _encode_adr(asm: Assembler, item: Item) -> None:
+    """Encode adr Rd, label as a forward pc-relative word address."""
+    if not _check_count(asm, item, (2,)):
+        return
+    rd = _parse_register(asm, item, item.operands[0])
+    if rd is None or not _require_low(asm, item, rd, item.operands[0]):
+        return
+    target = _expression_value(asm, item, item.operands[1])
+    if target is None:
+        return
+    address = asm.sections[item.section].base + item.offset
+    aligned = (address + 4) & ~3
+    offset = target - aligned
+    if offset < 0 or offset > 1020 or offset % 4 != 0:
+        asm.errors.add_error(
+            asm.file,
+            item.line,
+            f"adr target out of range: offset {offset} (range 0..1020)",
+        )
+        return
+    # Bits 10..8 hold Rd and bits 7..0 hold imm8 = offset/4.
+    fields = (rd << 8) | ((offset // 4) & 0xFF)
+    _write_halfword(asm, item, _halfword(0xA000, fields))
+
+
 def _encode_sub(asm: Assembler, item: Item) -> None:
     """Encode sub without an s suffix; only sp forms are available."""
     operands = item.operands
@@ -731,8 +779,95 @@ def _pc_load_offset(
     return offset
 
 
+def _parse_memory_operand(
+    asm: Assembler, item: Item, text: str
+) -> Optional[Tuple[int, str, int, str]]:
+    """Parse [Rn], [Rn, #imm], or [Rn, Rm] into base, offset kind, value, and text."""
+    token = text.strip()
+    if not token.startswith("[") or not token.endswith("]"):
+        asm.errors.add_error(asm.file, item.line, "unsupported memory operand")
+        return None
+    parts = [part.strip() for part in token[1:-1].split(",")]
+    if len(parts) not in (1, 2):
+        asm.errors.add_error(asm.file, item.line, "unsupported memory operand")
+        return None
+    base = _parse_register(asm, item, parts[0])
+    if base is None:
+        return None
+    if len(parts) == 1:
+        return base, "imm", 0, ""
+    offset_text = parts[1]
+    if offset_text.startswith("#"):
+        immediate = _immediate_value(asm, item, offset_text)
+        if immediate is None:
+            return None
+        return base, "imm", immediate, offset_text
+    offset_register = _parse_register(asm, item, offset_text)
+    if offset_register is None:
+        return None
+    return base, "reg", offset_register, offset_text
+
+
+def _encode_load_store(
+    asm: Assembler,
+    item: Item,
+    mnemonic: str,
+    parsed: Optional[Tuple[int, str, int, str]] = None,
+) -> None:
+    """Encode a low-register or sp-based load/store with a parsed memory operand."""
+    if not _check_count(asm, item, (2,)):
+        return
+    rt = _parse_register(asm, item, item.operands[0])
+    if rt is None or not _require_low(asm, item, rt, item.operands[0]):
+        return
+    if parsed is None:
+        parsed = _parse_memory_operand(asm, item, item.operands[1])
+    if parsed is None:
+        return
+    base, offset_kind, offset_value, offset_text = parsed
+    if base == 15:
+        asm.errors.add_error(asm.file, item.line, "unsupported memory operand")
+        return
+    if base == 13:
+        if mnemonic not in SP_TRANSFER_BASES or offset_kind != "imm":
+            asm.errors.add_error(asm.file, item.line, "unsupported memory operand")
+            return
+        if not _check_range(asm, item, offset_value, 0, 1020):
+            return
+        if not _check_multiple(asm, item, offset_value, 4):
+            return
+        fields = (rt << 8) | ((offset_value // 4) & 0xFF)
+        _write_halfword(asm, item, _halfword(SP_TRANSFER_BASES[mnemonic], fields))
+        return
+    if not _require_low(asm, item, base, item.operands[1]):
+        return
+    if offset_kind == "reg":
+        if not _require_low(asm, item, offset_value, offset_text):
+            return
+        # Bits 8..6 hold Rm, bits 5..3 hold Rn, and bits 2..0 hold Rt.
+        fields = ((offset_value & 7) << 6) | ((base & 7) << 3) | (rt & 7)
+        _write_halfword(asm, item, _halfword(REGISTER_TRANSFER_BASES[mnemonic], fields))
+        return
+    if mnemonic in SIGNED_LOADS:
+        asm.errors.add_error(asm.file, item.line, "only register offset exists")
+        return
+    if mnemonic in ("strb", "ldrb"):
+        maximum, scale = 31, 1
+    elif mnemonic in ("strh", "ldrh"):
+        maximum, scale = 62, 2
+    else:
+        maximum, scale = 124, 4
+    if not _check_range(asm, item, offset_value, 0, maximum):
+        return
+    if not _check_multiple(asm, item, offset_value, scale):
+        return
+    # Bits 8..6 hold the scaled imm5, bits 5..3 hold Rn, and bits 2..0 hold Rt.
+    fields = ((offset_value // scale) << 6) | ((base & 7) << 3) | (rt & 7)
+    _write_halfword(asm, item, _halfword(IMMEDIATE_TRANSFER_BASES[mnemonic], fields))
+
+
 def _encode_ldr(asm: Assembler, item: Item) -> None:
-    """Encode ldr Rt, =expr; ldr Rt, label; or ldr Rt, [pc, #imm]."""
+    """Encode ldr Rt, =expr; ldr Rt, label; or any ldr memory form."""
     if not _check_count(asm, item, (2,)):
         return
     rt = _parse_register(asm, item, item.operands[0])
@@ -748,18 +883,18 @@ def _encode_ldr(asm: Assembler, item: Item) -> None:
             return
         target = asm.sections[item.section].base + asm.pool_offsets[item.pool_key]
     elif operand.startswith("["):
-        if not operand.endswith("]"):
-            asm.errors.add_error(asm.file, item.line, "unsupported ldr form")
+        parsed = _parse_memory_operand(asm, item, operand)
+        if parsed is None:
             return
-        parts = [part.strip() for part in operand[1:-1].split(",")]
-        if len(parts) != 2 or parts[0].lower() != "pc" or not parts[1].startswith("#"):
-            asm.errors.add_error(asm.file, item.line, "unsupported ldr form")
+        base, offset_kind, offset_value, _ = parsed
+        if base != 15:
+            _encode_load_store(asm, item, "ldr", parsed)
             return
-        immediate = _immediate_value(asm, item, parts[1])
-        if immediate is None:
+        if offset_kind != "imm":
+            asm.errors.add_error(asm.file, item.line, "unsupported ldr form")
             return
         address = asm.sections[item.section].base + item.offset
-        target = ((address + 4) & ~3) + immediate
+        target = ((address + 4) & ~3) + offset_value
     else:
         target = _expression_value(asm, item, operand)
         if target is None:
@@ -772,13 +907,51 @@ def _encode_ldr(asm: Assembler, item: Item) -> None:
     _write_halfword(asm, item, _halfword(0x4800, fields))
 
 
+def _encode_other_load_store(asm: Assembler, item: Item, mnemonic: str) -> None:
+    """Encode str, strh, strb, and the non-pc ldr/str variants."""
+    _encode_load_store(asm, item, mnemonic)
+
+
+def _encode_str(asm: Assembler, item: Item) -> None:
+    """Encode str with register or immediate offsets."""
+    _encode_other_load_store(asm, item, "str")
+
+
+def _encode_strh(asm: Assembler, item: Item) -> None:
+    """Encode strh with register or immediate offsets."""
+    _encode_other_load_store(asm, item, "strh")
+
+
+def _encode_strb(asm: Assembler, item: Item) -> None:
+    """Encode strb with register or immediate offsets."""
+    _encode_other_load_store(asm, item, "strb")
+
+
+def _encode_ldrsb(asm: Assembler, item: Item) -> None:
+    """Encode ldrsb with a register offset."""
+    _encode_other_load_store(asm, item, "ldrsb")
+
+
+def _encode_ldrh(asm: Assembler, item: Item) -> None:
+    """Encode ldrh with register or immediate offsets."""
+    _encode_other_load_store(asm, item, "ldrh")
+
+
+def _encode_ldrb(asm: Assembler, item: Item) -> None:
+    """Encode ldrb with register or immediate offsets."""
+    _encode_other_load_store(asm, item, "ldrb")
+
+
+def _encode_ldrsh(asm: Assembler, item: Item) -> None:
+    """Encode ldrsh with a register offset."""
+    _encode_other_load_store(asm, item, "ldrsh")
+
+
 def _parse_register_list(
-    asm: Assembler, item: Item, special_register: int, instruction: str
+    asm: Assembler, item: Item, text: str, special_register: int, instruction: str
 ) -> Optional[Tuple[int, bool]]:
     """Parse a braced register list into a low-register mask and special flag."""
-    if not _check_count(asm, item, (1,)):
-        return None
-    token = item.operands[0].strip()
+    token = text.strip()
     if not token.startswith("{") or not token.endswith("}"):
         asm.errors.add_error(asm.file, item.line, "invalid register list")
         return None
@@ -826,7 +999,7 @@ def _parse_register_list(
 
 def _encode_push(asm: Assembler, item: Item) -> None:
     """Encode push with a low-register mask and optional lr."""
-    parsed = _parse_register_list(asm, item, 14, "push")
+    parsed = _parse_register_list(asm, item, item.operands[0], 14, "push")
     if parsed is None:
         return
     mask, save_lr = parsed
@@ -837,13 +1010,59 @@ def _encode_push(asm: Assembler, item: Item) -> None:
 
 def _encode_pop(asm: Assembler, item: Item) -> None:
     """Encode pop with a low-register mask and optional pc."""
-    parsed = _parse_register_list(asm, item, 15, "pop")
+    parsed = _parse_register_list(asm, item, item.operands[0], 15, "pop")
     if parsed is None:
         return
     mask, load_pc = parsed
     # Bit 8 is P for pc, and bits 7..0 are the r0-r7 register mask.
     fields = ((1 if load_pc else 0) << 8) | (mask & 0xFF)
     _write_halfword(asm, item, _halfword(0xBC00, fields))
+
+
+def _encode_load_store_multiple(asm: Assembler, item: Item, base: int, load: bool) -> None:
+    """Encode ldm/stm with the required register-list write-back behaviour."""
+    if not _check_count(asm, item, (2,)):
+        return
+    instruction = "ldm" if load else "stm"
+    base_text = item.operands[0].strip()
+    writeback = base_text.endswith("!")
+    if writeback:
+        base_text = base_text[:-1].strip()
+    rn = _parse_register(asm, item, base_text)
+    if rn is None or not _require_low(asm, item, rn, base_text):
+        return
+    parsed = _parse_register_list(asm, item, item.operands[1], -1, instruction)
+    if parsed is None:
+        return
+    mask, _ = parsed
+    base_in_list = bool(mask & (1 << rn))
+    if load:
+        if base_in_list and writeback:
+            asm.errors.add_error(
+                asm.file, item.line, "ldm write-back forbidden when Rn is in the list"
+            )
+            return
+        if not base_in_list and not writeback:
+            asm.errors.add_error(
+                asm.file, item.line, "ldm write-back required when Rn is not in the list"
+            )
+            return
+    elif not writeback:
+        asm.errors.add_error(asm.file, item.line, "stm write-back required: use Rn!")
+        return
+    # Bits 10..8 hold Rn and bits 7..0 hold the low-register mask.
+    fields = ((rn & 7) << 8) | (mask & 0xFF)
+    _write_halfword(asm, item, _halfword(base, fields))
+
+
+def _encode_stm(asm: Assembler, item: Item) -> None:
+    """Encode stm Rn!, {list}."""
+    _encode_load_store_multiple(asm, item, 0xC000, False)
+
+
+def _encode_ldm(asm: Assembler, item: Item) -> None:
+    """Encode ldm Rn!, {list}."""
+    _encode_load_store_multiple(asm, item, 0xC800, True)
 
 
 def _encode_lsls(asm: Assembler, item: Item) -> None:
@@ -986,6 +1205,18 @@ HANDLERS: Dict[str, Handler] = {
     "push": _encode_push,
     "pop": _encode_pop,
     "ldr": _encode_ldr,
+    "str": _encode_str,
+    "strh": _encode_strh,
+    "strb": _encode_strb,
+    "ldrsb": _encode_ldrsb,
+    "ldrh": _encode_ldrh,
+    "ldrb": _encode_ldrb,
+    "ldrsh": _encode_ldrsh,
+    "adr": _encode_adr,
+    "stm": _encode_stm,
+    "stmia": _encode_stm,
+    "ldm": _encode_ldm,
+    "ldmia": _encode_ldm,
     "ands": _encode_ands,
     "eors": _encode_eors,
     "rors": _encode_rors,
