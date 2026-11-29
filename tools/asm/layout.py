@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from tools.asm.errors import ErrorCollector
+from tools.asm.expr import parse_number
 from tools.asm.lexer import Line
 from tools.asm.symbols import SymbolTable
 
@@ -33,6 +34,16 @@ class Item:
 
 
 @dataclass
+class PoolEntry:
+    """One unique literal-pool word and the ldr requests that use it."""
+
+    key: str
+    expression: str
+    line: int
+    request_keys: List[str] = field(default_factory=list)
+
+
+@dataclass
 class Section:
     """One output section with a location counter and final bytes."""
 
@@ -41,6 +52,7 @@ class Section:
     base: int = 0
     is_nobits: bool = False
     data: bytearray = field(default_factory=bytearray)
+    pending_pool: List[PoolEntry] = field(default_factory=list)
 
 
 def align_up(value: int, alignment: int) -> int:
@@ -54,6 +66,16 @@ def base_mnemonic(mnemonic: str) -> str:
         if mnemonic.endswith(suffix):
             return mnemonic[: -len(suffix)]
     return mnemonic
+
+
+def normalize_pool_expression(expression: str) -> str:
+    """Return a de-duplication key for one literal-pool expression."""
+    compact = "".join(expression.split()).lower()
+    ignored = ErrorCollector()
+    value = parse_number(compact, "", 0, ignored)
+    if value is not None and not ignored.has_errors():
+        return f"#{value}"
+    return compact
 
 
 class Assembler:
@@ -71,6 +93,7 @@ class Assembler:
         self.section_overrides = section_overrides or {}
         self.sections: Dict[str, Section] = {".text": Section(".text")}
         self.items: List[Item] = []
+        self.pool_offsets: Dict[str, int] = {}
         self.symbols = SymbolTable(self.sections)
         self.current_section = ".text"
         self.source_lines: Dict[int, str] = {}
@@ -151,9 +174,41 @@ class Assembler:
         else:
             self.symbols.define(name, section.name, section.size, self.file, line, self.errors)
 
-    def flush_pools(self) -> None:
-        """Flush pending literal pools; reserved for M4."""
-        return None
+    def request_pool(self, expression: str, line: int) -> str:
+        """Record a literal request and return its unique ldr reference key."""
+        text = expression.strip()
+        if not text:
+            self.errors.add_error(self.file, line, "invalid literal expression")
+            return ""
+        key = normalize_pool_expression(text)
+        request_key = f"{line}:{len(self.items)}"
+        section = self.current()
+        for entry in section.pending_pool:
+            if entry.key == key:
+                entry.request_keys.append(request_key)
+                return request_key
+        section.pending_pool.append(PoolEntry(key, text, line, [request_key]))
+        return request_key
+
+    def flush_pools(self, section_name: Optional[str] = None) -> None:
+        """Emit pending literal words for one section or all sections."""
+        saved_section = self.current_section
+        if section_name is None:
+            sections = [section for section in self.sections.values() if section.pending_pool]
+        else:
+            only = self.sections[section_name]
+            sections = [only] if only.pending_pool else []
+        for section in sections:
+            self.current_section = section.name
+            self.align(4, section.pending_pool[0].line)
+            for entry in section.pending_pool:
+                item = self.emit(
+                    "pool_word", 4, entry.line, ".pool_word", [entry.expression], entry.key
+                )
+                for request_key in entry.request_keys:
+                    self.pool_offsets[request_key] = item.offset
+            section.pending_pool = []
+        self.current_section = saved_section
 
     def process_lines(self, lines: List[Line]) -> None:
         """Run pass 1 over every parsed source line."""
@@ -172,8 +227,16 @@ class Assembler:
                 else:
                     self.directive_handler(self, line)
                 continue
-            size = 4 if base_mnemonic(line.mnemonic) == "bl" else 2
-            self.emit("instr", size, line.number, line.mnemonic, line.operands)
+            mnemonic = base_mnemonic(line.mnemonic)
+            size = 4 if mnemonic == "bl" else 2
+            item = self.emit("instr", size, line.number, line.mnemonic, line.operands)
+            if (
+                mnemonic == "ldr"
+                and len(line.operands) == 2
+                and line.operands[1].strip().startswith("=")
+            ):
+                expression = line.operands[1].strip()[1:].strip()
+                item.pool_key = self.request_pool(expression, line.number)
         self.flush_pools()
 
     def assign_section_bases(self) -> None:

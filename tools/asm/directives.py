@@ -170,6 +170,7 @@ def handle(asm: Assembler, line: Line) -> None:
         _handle_align(asm, line)
         return
     if mnemonic in (".ltorg", ".pool"):
+        asm.flush_pools(asm.current_section)
         return
     asm.errors.add_error(asm.file, line.number, f"unsupported directive: {mnemonic}")
 
@@ -191,9 +192,14 @@ def _pack_value(asm: Assembler, item: Item, value: int, width: int) -> bytes:
 
 def write_item(asm: Assembler, item: Item) -> None:
     """Write a data item's final bytes during pass 2."""
+    section = asm.sections[item.section]
+    if item.kind == "pool_word":
+        dot = section.base + item.offset
+        value = _evaluate_value(asm, item.operands[0], item.line, dot, True)
+        section.data[item.offset : item.offset + 4] = _pack_value(asm, item, value, 4)
+        return
     if item.kind != "bytes":
         return
-    section = asm.sections[item.section]
     if item.mnemonic in STRING_DIRECTIVES:
         data = item.payload
     elif item.mnemonic in SPACE_DIRECTIVES:

@@ -209,17 +209,24 @@ def _write_halfword_pair(asm: Assembler, item: Item, first: int, second: int) ->
     section.data[item.offset : item.offset + 4] = data
 
 
+def _expression_value(
+    asm: Assembler, item: Item, text: str, as_data: bool = False
+) -> Optional[int]:
+    """Evaluate one expression with the item's location counter and resolver."""
+    before = len(asm.errors.errors)
+    dot = asm.sections[item.section].base + item.offset
+    resolver = asm.symbols.make_resolver(item.line, asm.file, asm.errors, as_data)
+    value = evaluate(text, dot, resolver, asm.file, item.line, asm.errors)
+    if len(asm.errors.errors) > before:
+        return None
+    return value
+
+
 def _target_value(asm: Assembler, item: Item) -> Optional[int]:
     """Evaluate a branch target expression using the branch's even symbol address."""
     if not _check_count(asm, item, (1,)):
         return None
-    before = len(asm.errors.errors)
-    dot = asm.sections[item.section].base + item.offset
-    resolver = asm.symbols.make_resolver(item.line, asm.file, asm.errors, False)
-    value = evaluate(item.operands[0], dot, resolver, asm.file, item.line, asm.errors)
-    if len(asm.errors.errors) > before:
-        return None
-    return value
+    return _expression_value(asm, item, item.operands[0])
 
 
 def _branch_offset(
@@ -590,6 +597,64 @@ def _encode_bl(asm: Assembler, item: Item) -> None:
     _write_halfword_pair(asm, item, first, second)
 
 
+def _pc_load_offset(
+    asm: Assembler, item: Item, target: int, literal: bool
+) -> Optional[int]:
+    """Validate a forward pc-relative word load offset from Align(addr + 4, 4)."""
+    address = asm.sections[item.section].base + item.offset
+    aligned = (address + 4) & ~3
+    offset = target - aligned
+    if offset < 0 or offset > 1020 or offset % 4 != 0:
+        if literal:
+            message = "literal pool out of range: add .ltorg after this function"
+        else:
+            message = f"pc-relative load out of range: offset {offset} (range 0..1020)"
+        asm.errors.add_error(asm.file, item.line, message)
+        return None
+    return offset
+
+
+def _encode_ldr(asm: Assembler, item: Item) -> None:
+    """Encode ldr Rt, =expr; ldr Rt, label; or ldr Rt, [pc, #imm]."""
+    if not _check_count(asm, item, (2,)):
+        return
+    rt = _parse_register(asm, item, item.operands[0])
+    if rt is None or not _require_low(asm, item, rt, item.operands[0]):
+        return
+    operand = item.operands[1].strip()
+    literal = operand.startswith("=")
+    if literal:
+        if item.pool_key not in asm.pool_offsets:
+            asm.errors.add_error(
+                asm.file, item.line, "literal pool out of range: add .ltorg after this function"
+            )
+            return
+        target = asm.sections[item.section].base + asm.pool_offsets[item.pool_key]
+    elif operand.startswith("["):
+        if not operand.endswith("]"):
+            asm.errors.add_error(asm.file, item.line, "unsupported ldr form")
+            return
+        parts = [part.strip() for part in operand[1:-1].split(",")]
+        if len(parts) != 2 or parts[0].lower() != "pc" or not parts[1].startswith("#"):
+            asm.errors.add_error(asm.file, item.line, "unsupported ldr form")
+            return
+        immediate = _immediate_value(asm, item, parts[1])
+        if immediate is None:
+            return
+        address = asm.sections[item.section].base + item.offset
+        target = ((address + 4) & ~3) + immediate
+    else:
+        target = _expression_value(asm, item, operand)
+        if target is None:
+            return
+    offset = _pc_load_offset(asm, item, target, literal)
+    if offset is None:
+        return
+    # Bits 10..8 hold the low destination register; bits 7..0 hold imm8 = offset/4.
+    fields = (rt << 8) | ((offset // 4) & 0xFF)
+    _write_halfword(asm, item, _halfword(0x4800, fields))
+
+
 def _parse_register_list(
     asm: Assembler, item: Item, special_register: int, instruction: str
 ) -> Optional[Tuple[int, bool]]:
@@ -718,6 +783,7 @@ HANDLERS: Dict[str, Handler] = {
     "bl": _encode_bl,
     "push": _encode_push,
     "pop": _encode_pop,
+    "ldr": _encode_ldr,
 }
 
 

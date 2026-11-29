@@ -57,12 +57,69 @@ M2_ERRORS = [
     ("movs r8, #1", "high register where low is required: r8"),
 ]
 
+M3_CASES = [
+    ("b target\n    nop\ntarget:\n    nop", [0xE000, 0xBF00, 0xBF00]),
+    ("target:\n    nop\n    b target", [0xBF00, 0xE7FD]),
+    ("beq target\n    nop\ntarget:\n    nop", [0xD000, 0xBF00, 0xBF00]),
+    ("bhs target\n    nop\ntarget:\n    nop", [0xD200, 0xBF00, 0xBF00]),
+    ("blo target\n    nop\ntarget:\n    nop", [0xD300, 0xBF00, 0xBF00]),
+    ("bne 1f\n    nop\n1:\n    nop", [0xD100, 0xBF00, 0xBF00]),
+    ("1:\n    nop\n    bcc 1b", [0xBF00, 0xD3FD]),
+    ("bl target\n    nop\ntarget:\n    nop", [0xF000, 0xF801, 0xBF00, 0xBF00]),
+    ("push {r4, lr}", [0xB510]),
+    ("pop {r4, pc}", [0xBD10]),
+    ("push {r4-r7, lr}", [0xB5F0]),
+    ("pop {r4-r7, pc}", [0xBDF0]),
+]
+
+M3_ERRORS = [
+    ("b", "wrong operand count"),
+    ("b missing", "undefined symbol: missing"),
+    (
+        "beq target\n    .space 512\ntarget:\n    nop",
+        "branch target out of range: offset 510 (range -256..254)",
+    ),
+    ("b target\n    .byte 0\ntarget:\n    nop", "odd branch target: 259"),
+    ("push {}", "empty register list"),
+    ("push {r0-r7, pc}", "register not allowed in push list: pc"),
+    ("pop {r0-r7, lr}", "register not allowed in pop list: lr"),
+]
+
+M4_CASES = [
+    ("ldr r0, [pc, #36]", [0x4809]),
+    (
+        "ldr r0, target\n    .space 10\ntarget:\n    .word 0",
+        [0x4802, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000],
+    ),
+    (
+        "ldr r0, =1\n    ldr r1, =1\n    .ltorg",
+        [0x4800, 0x4900, 0x0001, 0x0000],
+    ),
+    (
+        "ldr r0, =1\n    ldr r1, =2\n    .ltorg",
+        [0x4800, 0x4901, 0x0001, 0x0000, 0x0002, 0x0000],
+    ),
+]
+
+M4_ERRORS = [
+    ("ldr r8, [pc, #0]", "high register where low is required: r8"),
+    ("ldr r0, [pc, #3]", "pc-relative load out of range: offset 3 (range 0..1020)"),
+    ("ldr r0, [r1, #8]", "unsupported ldr form"),
+    (
+        "ldr r0, =1\n    .space 1400\n    .ltorg",
+        "literal pool out of range: add .ltorg after this function",
+    ),
+]
+
 
 def assemble(source: str):
-    """Run the real pipeline over one source line in memory."""
+    """Run the real pipeline over one or more source lines in memory."""
     errors = ErrorCollector()
     assembler = Assembler("test.s", errors, {".text": 0x100})
-    assembler.source_lines = {1: source}
+    assembler.source_lines = {
+        number: text
+        for number, text in enumerate(source.strip("\n").splitlines(), 1)
+    }
     lines = []
     for number, text in assembler.source_lines.items():
         line = parse_line(number, text, "test.s", errors)
@@ -80,6 +137,12 @@ def first_halfword(assembler: Assembler) -> int:
     """Read the first encoded halfword from the text section."""
     data = assembler.sections[".text"].data
     return int.from_bytes(data[0:2], "little")
+
+
+def halfwords(assembler: Assembler):
+    """Read the text section as a list of little-endian halfwords."""
+    data = assembler.sections[".text"].data
+    return [int.from_bytes(data[i : i + 2], "little") for i in range(0, len(data), 2)]
 
 
 def messages(errors: ErrorCollector):
@@ -102,6 +165,38 @@ class TestEncode(unittest.TestCase):
     def test_m2_errors(self) -> None:
         """Check the required M2 diagnostics and no-suffix guidance."""
         for source, expected in M2_ERRORS:
+            with self.subTest(source=source):
+                _, errors = assemble(source)
+                self.assertTrue(errors.has_errors())
+                self.assertIn(expected, messages(errors))
+
+    def test_m3_instruction_table(self) -> None:
+        """Check M3 branches, BL, and stack encodings against expected bytes."""
+        for source, expected in M3_CASES:
+            with self.subTest(source=source):
+                assembler, errors = assemble(source)
+                self.assertFalse(errors.has_errors(), messages(errors))
+                self.assertEqual(halfwords(assembler), expected)
+
+    def test_m3_errors(self) -> None:
+        """Check branch range, undefined label, and register-list diagnostics."""
+        for source, expected in M3_ERRORS:
+            with self.subTest(source=source):
+                _, errors = assemble(source)
+                self.assertTrue(errors.has_errors())
+                self.assertIn(expected, messages(errors))
+
+    def test_m4_instruction_table(self) -> None:
+        """Check pc-relative ldr forms and literal-pool de-duplication."""
+        for source, expected in M4_CASES:
+            with self.subTest(source=source):
+                assembler, errors = assemble(source)
+                self.assertFalse(errors.has_errors(), messages(errors))
+                self.assertEqual(halfwords(assembler), expected)
+
+    def test_m4_errors(self) -> None:
+        """Check pc-relative range, form, and register diagnostics."""
+        for source, expected in M4_ERRORS:
             with self.subTest(source=source):
                 _, errors = assemble(source)
                 self.assertTrue(errors.has_errors())
