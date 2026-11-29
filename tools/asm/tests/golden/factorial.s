@@ -21,7 +21,7 @@ fact: push {r4, lr}
     ble 1f
     subs r0, #1
     bl fact
-    .hword 0x4360
+    muls r0, r4, r0
     pop {r4, pc}
 1:  movs r0, #1
     pop {r4, pc}

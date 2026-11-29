@@ -111,6 +111,42 @@ M4_ERRORS = [
     ),
 ]
 
+M5A_CASES = [
+    ("ands r0, r1", 0x4008),
+    ("ands r0, r0, r1", 0x4008),
+    ("eors r0, r1", 0x4048),
+    ("orrs r0, r1", 0x4308),
+    ("bics r0, r1", 0x4388),
+    ("lsls r0, r1", 0x4088),
+    ("lsls r0, r0, r1", 0x4088),
+    ("lsrs r0, r1", 0x40C8),
+    ("asrs r0, r1", 0x4108),
+    ("rors r0, r1", 0x41C8),
+    ("adcs r0, r1", 0x4148),
+    ("sbcs r0, r1", 0x4188),
+    ("tst r0, r1", 0x4208),
+    ("cmn r0, r1", 0x42C8),
+    ("muls r0, r4, r0", 0x4360),
+    ("muls r0, r4", 0x4360),
+    ("mvns r0, r1", 0x43C8),
+    ("rsbs r0, r1, #0", 0x4248),
+    ("negs r0, r1", 0x4248),
+    ("sxth r0, r1", 0xB208),
+    ("sxtb r0, r1", 0xB248),
+    ("uxth r0, r1", 0xB288),
+    ("uxtb r0, r1", 0xB2C8),
+    ("rev r0, r1", 0xBA08),
+]
+
+M5A_ERRORS = [
+    ("bic r0, r1", "use 'bics' (ARMv6-M data-processing instructions set flags)"),
+    ("rsbs r0, r1, #1", "rsbs immediate must be zero"),
+    ("lsls r8, r0", "high register where low is required: r8"),
+    ("muls r0, r1, r2", "destination must equal a source register"),
+    ("cmn r0, r1, r2", "wrong operand count"),
+    ("sxth r8, r0", "high register where low is required: r8"),
+]
+
 
 def assemble(source: str):
     """Run the real pipeline over one or more source lines in memory."""
@@ -197,6 +233,23 @@ class TestEncode(unittest.TestCase):
     def test_m4_errors(self) -> None:
         """Check pc-relative range, form, and register diagnostics."""
         for source, expected in M4_ERRORS:
+            with self.subTest(source=source):
+                _, errors = assemble(source)
+                self.assertTrue(errors.has_errors())
+                self.assertIn(expected, messages(errors))
+
+    def test_m5a_instruction_table(self) -> None:
+        """Check M5 register data-processing and misc instruction encodings."""
+        for source, expected in M5A_CASES:
+            with self.subTest(source=source):
+                assembler, errors = assemble(source)
+                self.assertFalse(errors.has_errors(), messages(errors))
+                self.assertEqual(first_halfword(assembler), expected)
+                self.assertEqual(len(assembler.sections[".text"].data), 2)
+
+    def test_m5a_errors(self) -> None:
+        """Check M5 register-op operand and register diagnostics."""
+        for source, expected in M5A_ERRORS:
             with self.subTest(source=source):
                 _, errors = assemble(source)
                 self.assertTrue(errors.has_errors())

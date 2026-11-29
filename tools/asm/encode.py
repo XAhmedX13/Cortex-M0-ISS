@@ -47,6 +47,7 @@ MISSING_SUFFIX = {
     "neg": "negs",
     "mul": "muls",
     "mvn": "mvns",
+    "bic": "bics",
 }
 
 EXCLUDED_INSTRUCTIONS = {
@@ -84,6 +85,23 @@ CONDITIONS = {
     "blt": 11,
     "bgt": 12,
     "ble": 13,
+}
+
+DATA_PROCESSING_OPS = {
+    "ands": (0, True),
+    "eors": (1, True),
+    "lsls": (2, False),
+    "lsrs": (3, False),
+    "asrs": (4, False),
+    "adcs": (5, True),
+    "sbcs": (6, False),
+    "rors": (7, False),
+    "tst": (8, False),
+    "cmn": (11, False),
+    "orrs": (12, True),
+    "muls": (13, True),
+    "bics": (14, False),
+    "mvns": (15, False),
 }
 
 Handler = Callable[[Assembler, Item], None]
@@ -507,9 +525,17 @@ def _encode_cmp(asm: Assembler, item: Item) -> None:
     _write_halfword(asm, item, _halfword(0x4500, fields))
 
 
-def _encode_shift(asm: Assembler, item: Item, base: int, one_based: bool) -> None:
-    """Encode lsls, lsrs, or asrs with an immediate shift amount."""
+def _encode_shift(
+    asm: Assembler, item: Item, base: int, one_based: bool, operation: int
+) -> None:
+    """Encode lsls, lsrs, or asrs with an immediate or register shift amount."""
+    if len(item.operands) == 2 and not _is_immediate(item.operands[1]):
+        _encode_data_processing(asm, item, operation, False, (2,))
+        return
     if not _check_count(asm, item, (3,)):
+        return
+    if not _is_immediate(item.operands[2]):
+        _encode_data_processing(asm, item, operation, False, (3,))
         return
     rd = _parse_register(asm, item, item.operands[0])
     rm = _parse_register(asm, item, item.operands[1])
@@ -527,6 +553,97 @@ def _encode_shift(asm: Assembler, item: Item, base: int, one_based: bool) -> Non
     # Bits 10..6 hold imm5, bits 5..3 hold Rm, and bits 2..0 hold Rd.
     fields = ((imm & 0x1F) << 6) | (rm << 3) | rd
     _write_halfword(asm, item, _halfword(base, fields))
+
+
+def _encode_data_processing(
+    asm: Assembler,
+    item: Item,
+    operation: int,
+    commutative: bool,
+    counts: Tuple[int, ...] = (2, 3),
+) -> None:
+    """Encode a low-register data-processing instruction from the op table."""
+    if not _check_count(asm, item, counts):
+        return
+    registers = _registers(asm, item, len(item.operands))
+    if registers is None:
+        return
+    for value, text in zip(registers, item.operands):
+        if not _require_low(asm, item, value, text):
+            return
+    if len(registers) == 2:
+        rdn, source = registers
+    else:
+        rd, rn, rm = registers
+        if rd == rn:
+            rdn, source = rd, rm
+        elif commutative and rd == rm:
+            rdn, source = rd, rn
+        else:
+            asm.errors.add_error(
+                asm.file, item.line, "destination must equal a source register"
+            )
+            return
+    # Bits 9..6 hold op, bits 5..3 hold the source, and bits 2..0 hold Rdn.
+    fields = (operation << 6) | ((source & 7) << 3) | (rdn & 7)
+    _write_halfword(asm, item, _halfword(0x4000, fields))
+
+
+def _encode_rsbs(asm: Assembler, item: Item) -> None:
+    """Encode rsbs Rd, Rn, #0 or its negs Rd, Rm alias."""
+    operands = item.operands
+    if len(operands) == 3:
+        rd = _parse_register(asm, item, operands[0])
+        source_register = _parse_register(asm, item, operands[1])
+        if rd is None or source_register is None:
+            return
+        if not _require_low(asm, item, rd, operands[0]):
+            return
+        if not _require_low(asm, item, source_register, operands[1]):
+            return
+        immediate = _immediate_value(asm, item, operands[2])
+        if immediate is None:
+            return
+        if immediate != 0:
+            asm.errors.add_error(asm.file, item.line, "rsbs immediate must be zero")
+            return
+        rd_value, source = rd, source_register
+    elif len(operands) == 2:
+        registers = _registers(asm, item, 2)
+        if registers is None:
+            return
+        for value, text in zip(registers, operands):
+            if not _require_low(asm, item, value, text):
+                return
+        rd_value, source = registers
+    else:
+        _check_count(asm, item, (2, 3))
+        return
+    # Bits 9..6 hold op 9, bits 5..3 hold Rn, and bits 2..0 hold Rd.
+    fields = (9 << 6) | ((source & 7) << 3) | (rd_value & 7)
+    _write_halfword(asm, item, _halfword(0x4000, fields))
+
+
+def _encode_data_wrapper(asm: Assembler, item: Item, mnemonic: str) -> None:
+    """Dispatch one mnemonic through the data-processing op table."""
+    operation, commutative = DATA_PROCESSING_OPS[mnemonic]
+    counts = (2,) if mnemonic in ("tst", "cmn", "mvns") else (2, 3)
+    _encode_data_processing(asm, item, operation, commutative, counts)
+
+
+def _encode_misc(asm: Assembler, item: Item, base: int) -> None:
+    """Encode a two-register extends or reverse instruction."""
+    if not _check_count(asm, item, (2,)):
+        return
+    registers = _registers(asm, item, 2)
+    if registers is None:
+        return
+    for value, text in zip(registers, item.operands):
+        if not _require_low(asm, item, value, text):
+            return
+    rd, rm = registers
+    # Bits 5..3 hold Rm and bits 2..0 hold Rd.
+    _write_halfword(asm, item, _halfword(base, ((rm & 7) << 3) | (rd & 7)))
 
 
 def _encode_svc(asm: Assembler, item: Item) -> None:
@@ -730,18 +847,18 @@ def _encode_pop(asm: Assembler, item: Item) -> None:
 
 
 def _encode_lsls(asm: Assembler, item: Item) -> None:
-    """Encode lsls with a five-bit immediate shift amount."""
-    _encode_shift(asm, item, 0x0000, False)
+    """Encode lsls with an immediate or register shift amount."""
+    _encode_shift(asm, item, 0x0000, False, 2)
 
 
 def _encode_lsrs(asm: Assembler, item: Item) -> None:
-    """Encode lsrs with a one-based immediate where 32 is encoded as zero."""
-    _encode_shift(asm, item, 0x0800, True)
+    """Encode lsrs with an immediate or register shift amount."""
+    _encode_shift(asm, item, 0x0800, True, 3)
 
 
 def _encode_asrs(asm: Assembler, item: Item) -> None:
-    """Encode asrs with a one-based immediate where 32 is encoded as zero."""
-    _encode_shift(asm, item, 0x1000, True)
+    """Encode asrs with an immediate or register shift amount."""
+    _encode_shift(asm, item, 0x1000, True, 4)
 
 
 def _encode_adds(asm: Assembler, item: Item) -> None:
@@ -764,6 +881,91 @@ def _encode_blx(asm: Assembler, item: Item) -> None:
     _encode_bx_blx(asm, item, 0x4780)
 
 
+def _encode_ands(asm: Assembler, item: Item) -> None:
+    """Encode ands."""
+    _encode_data_wrapper(asm, item, "ands")
+
+
+def _encode_eors(asm: Assembler, item: Item) -> None:
+    """Encode eors."""
+    _encode_data_wrapper(asm, item, "eors")
+
+
+def _encode_rors(asm: Assembler, item: Item) -> None:
+    """Encode rors."""
+    _encode_data_wrapper(asm, item, "rors")
+
+
+def _encode_adcs(asm: Assembler, item: Item) -> None:
+    """Encode adcs."""
+    _encode_data_wrapper(asm, item, "adcs")
+
+
+def _encode_sbcs(asm: Assembler, item: Item) -> None:
+    """Encode sbcs."""
+    _encode_data_wrapper(asm, item, "sbcs")
+
+
+def _encode_tst(asm: Assembler, item: Item) -> None:
+    """Encode tst."""
+    _encode_data_wrapper(asm, item, "tst")
+
+
+def _encode_cmn(asm: Assembler, item: Item) -> None:
+    """Encode cmn."""
+    _encode_data_wrapper(asm, item, "cmn")
+
+
+def _encode_orrs(asm: Assembler, item: Item) -> None:
+    """Encode orrs."""
+    _encode_data_wrapper(asm, item, "orrs")
+
+
+def _encode_muls(asm: Assembler, item: Item) -> None:
+    """Encode muls."""
+    _encode_data_wrapper(asm, item, "muls")
+
+
+def _encode_bics(asm: Assembler, item: Item) -> None:
+    """Encode bics."""
+    _encode_data_wrapper(asm, item, "bics")
+
+
+def _encode_mvns(asm: Assembler, item: Item) -> None:
+    """Encode mvns."""
+    _encode_data_wrapper(asm, item, "mvns")
+
+
+def _encode_negs(asm: Assembler, item: Item) -> None:
+    """Encode negs as rsbs with a zero immediate."""
+    _encode_rsbs(asm, item)
+
+
+def _encode_sxth(asm: Assembler, item: Item) -> None:
+    """Encode sxth."""
+    _encode_misc(asm, item, 0xB200)
+
+
+def _encode_sxtb(asm: Assembler, item: Item) -> None:
+    """Encode sxtb."""
+    _encode_misc(asm, item, 0xB240)
+
+
+def _encode_uxth(asm: Assembler, item: Item) -> None:
+    """Encode uxth."""
+    _encode_misc(asm, item, 0xB280)
+
+
+def _encode_uxtb(asm: Assembler, item: Item) -> None:
+    """Encode uxtb."""
+    _encode_misc(asm, item, 0xB2C0)
+
+
+def _encode_rev(asm: Assembler, item: Item) -> None:
+    """Encode rev."""
+    _encode_misc(asm, item, 0xBA00)
+
+
 HANDLERS: Dict[str, Handler] = {
     "lsls": _encode_lsls,
     "lsrs": _encode_lsrs,
@@ -784,6 +986,24 @@ HANDLERS: Dict[str, Handler] = {
     "push": _encode_push,
     "pop": _encode_pop,
     "ldr": _encode_ldr,
+    "ands": _encode_ands,
+    "eors": _encode_eors,
+    "rors": _encode_rors,
+    "adcs": _encode_adcs,
+    "sbcs": _encode_sbcs,
+    "tst": _encode_tst,
+    "cmn": _encode_cmn,
+    "orrs": _encode_orrs,
+    "muls": _encode_muls,
+    "bics": _encode_bics,
+    "mvns": _encode_mvns,
+    "rsbs": _encode_rsbs,
+    "negs": _encode_negs,
+    "sxth": _encode_sxth,
+    "sxtb": _encode_sxtb,
+    "uxth": _encode_uxth,
+    "uxtb": _encode_uxtb,
+    "rev": _encode_rev,
 }
 
 
