@@ -67,6 +67,25 @@ EXCLUDED_INSTRUCTIONS = {
     "revsh",
 }
 
+CONDITIONS = {
+    "beq": 0,
+    "bne": 1,
+    "bcs": 2,
+    "bhs": 2,
+    "bcc": 3,
+    "blo": 3,
+    "bmi": 4,
+    "bpl": 5,
+    "bvs": 6,
+    "bvc": 7,
+    "bhi": 8,
+    "bls": 9,
+    "bge": 10,
+    "blt": 11,
+    "bgt": 12,
+    "ble": 13,
+}
+
 Handler = Callable[[Assembler, Item], None]
 
 
@@ -179,6 +198,53 @@ def _write_halfword(asm: Assembler, item: Item, halfword: int) -> None:
     section.data[item.offset : item.offset + 2] = bytes(
         [halfword & 0xFF, (halfword >> 8) & 0xFF]
     )
+
+
+def _write_halfword_pair(asm: Assembler, item: Item, first: int, second: int) -> None:
+    """Write two little-endian halfwords in memory order for a 32-bit item."""
+    section = asm.sections[item.section]
+    data = bytes(
+        [first & 0xFF, (first >> 8) & 0xFF, second & 0xFF, (second >> 8) & 0xFF]
+    )
+    section.data[item.offset : item.offset + 4] = data
+
+
+def _target_value(asm: Assembler, item: Item) -> Optional[int]:
+    """Evaluate a branch target expression using the branch's even symbol address."""
+    if not _check_count(asm, item, (1,)):
+        return None
+    before = len(asm.errors.errors)
+    dot = asm.sections[item.section].base + item.offset
+    resolver = asm.symbols.make_resolver(item.line, asm.file, asm.errors, False)
+    value = evaluate(item.operands[0], dot, resolver, asm.file, item.line, asm.errors)
+    if len(asm.errors.errors) > before:
+        return None
+    return value
+
+
+def _branch_offset(
+    asm: Assembler, item: Item, minimum: int, maximum: int
+) -> Optional[int]:
+    """Resolve a branch target and validate its pc-relative byte offset."""
+    target = _target_value(asm, item)
+    if target is None:
+        return None
+    if target % 2 != 0:
+        asm.errors.add_error(asm.file, item.line, f"odd branch target: {target}")
+        return None
+    address = asm.sections[item.section].base + item.offset
+    offset = target - (address + 4)
+    if offset % 2 != 0:
+        asm.errors.add_error(asm.file, item.line, f"odd branch offset: {offset}")
+        return None
+    if offset < minimum or offset > maximum:
+        asm.errors.add_error(
+            asm.file,
+            item.line,
+            f"branch target out of range: offset {offset} (range {minimum}..{maximum})",
+        )
+        return None
+    return offset
 
 
 def _encode_movs(asm: Assembler, item: Item) -> None:
@@ -485,6 +551,119 @@ def _encode_bx_blx(asm: Assembler, item: Item, base: int) -> None:
     _write_halfword(asm, item, _halfword(base, (rm & 0xF) << 3))
 
 
+def _encode_conditional(asm: Assembler, item: Item, condition: int) -> None:
+    """Encode b<cond> label with an 8-bit signed word offset."""
+    offset = _branch_offset(asm, item, -256, 254)
+    if offset is None:
+        return
+    # Bits 11..8 hold cond and bits 7..0 hold imm8, the offset divided by two.
+    fields = (condition << 8) | ((offset >> 1) & 0xFF)
+    _write_halfword(asm, item, _halfword(0xD000, fields))
+
+
+def _encode_b(asm: Assembler, item: Item) -> None:
+    """Encode unconditional b label with an 11-bit signed word offset."""
+    offset = _branch_offset(asm, item, -2048, 2046)
+    if offset is None:
+        return
+    # Bits 10..0 hold imm11, the offset divided by two.
+    _write_halfword(asm, item, _halfword(0xE000, (offset >> 1) & 0x7FF))
+
+
+def _encode_bl(asm: Assembler, item: Item) -> None:
+    """Encode bl label with the ARMv6-M split immediate and inverted J bits."""
+    offset = _branch_offset(asm, item, -16777216, 16777214)
+    if offset is None:
+        return
+    off25 = offset & 0x1FFFFFF
+    s_bit = (off25 >> 24) & 1
+    i1 = (off25 >> 23) & 1
+    i2 = (off25 >> 22) & 1
+    imm10 = (off25 >> 12) & 0x3FF
+    imm11 = (off25 >> 1) & 0x7FF
+    j1 = 1 ^ (i1 ^ s_bit)
+    j2 = 1 ^ (i2 ^ s_bit)
+    # First halfword: bit 10 is S and bits 9..0 are imm10.
+    first = _halfword(0xF000, (s_bit << 10) | imm10)
+    # Second halfword: bits 13 and 11 are J1/J2, bits 10..0 are imm11.
+    second = _halfword(0xD000, (j1 << 13) | (j2 << 11) | imm11)
+    _write_halfword_pair(asm, item, first, second)
+
+
+def _parse_register_list(
+    asm: Assembler, item: Item, special_register: int, instruction: str
+) -> Optional[Tuple[int, bool]]:
+    """Parse a braced register list into a low-register mask and special flag."""
+    if not _check_count(asm, item, (1,)):
+        return None
+    token = item.operands[0].strip()
+    if not token.startswith("{") or not token.endswith("}"):
+        asm.errors.add_error(asm.file, item.line, "invalid register list")
+        return None
+    body = token[1:-1].strip()
+    if not body:
+        asm.errors.add_error(asm.file, item.line, "empty register list")
+        return None
+    mask = 0
+    special = False
+    for entry in body.split(","):
+        entry = entry.strip()
+        if not entry:
+            asm.errors.add_error(asm.file, item.line, "invalid register list")
+            return None
+        if "-" in entry:
+            start_text, end_text = entry.split("-", 1)
+            start = _parse_register(asm, item, start_text)
+            end = _parse_register(asm, item, end_text)
+            if start is None or end is None:
+                return None
+            if not _require_low(asm, item, start, start_text):
+                return None
+            if not _require_low(asm, item, end, end_text):
+                return None
+            if start > end:
+                asm.errors.add_error(asm.file, item.line, "invalid register range")
+                return None
+            for register in range(start, end + 1):
+                mask |= 1 << register
+            continue
+        register = _parse_register(asm, item, entry)
+        if register is None:
+            return None
+        if register <= 7:
+            mask |= 1 << register
+        elif register == special_register:
+            special = True
+        else:
+            asm.errors.add_error(
+                asm.file, item.line, f"register not allowed in {instruction} list: {entry}"
+            )
+            return None
+    return mask, special
+
+
+def _encode_push(asm: Assembler, item: Item) -> None:
+    """Encode push with a low-register mask and optional lr."""
+    parsed = _parse_register_list(asm, item, 14, "push")
+    if parsed is None:
+        return
+    mask, save_lr = parsed
+    # Bit 8 is M for lr, and bits 7..0 are the r0-r7 register mask.
+    fields = ((1 if save_lr else 0) << 8) | (mask & 0xFF)
+    _write_halfword(asm, item, _halfword(0xB400, fields))
+
+
+def _encode_pop(asm: Assembler, item: Item) -> None:
+    """Encode pop with a low-register mask and optional pc."""
+    parsed = _parse_register_list(asm, item, 15, "pop")
+    if parsed is None:
+        return
+    mask, load_pc = parsed
+    # Bit 8 is P for pc, and bits 7..0 are the r0-r7 register mask.
+    fields = ((1 if load_pc else 0) << 8) | (mask & 0xFF)
+    _write_halfword(asm, item, _halfword(0xBC00, fields))
+
+
 def _encode_lsls(asm: Assembler, item: Item) -> None:
     """Encode lsls with a five-bit immediate shift amount."""
     _encode_shift(asm, item, 0x0000, False)
@@ -535,6 +714,10 @@ HANDLERS: Dict[str, Handler] = {
     "nop": _encode_nop,
     "bx": _encode_bx,
     "blx": _encode_blx,
+    "b": _encode_b,
+    "bl": _encode_bl,
+    "push": _encode_push,
+    "pop": _encode_pop,
 }
 
 
@@ -554,6 +737,9 @@ def write_item(asm: Assembler, item: Item) -> None:
             item.line,
             f"use '{required}' (ARMv6-M data-processing instructions set flags)",
         )
+        return
+    if mnemonic in CONDITIONS:
+        _encode_conditional(asm, item, CONDITIONS[mnemonic])
         return
     handler = HANDLERS.get(mnemonic)
     if handler is None:
