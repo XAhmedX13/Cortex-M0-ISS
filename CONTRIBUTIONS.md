@@ -16,7 +16,11 @@ Based on repository history; imported starter files and public tests are course 
   error collection, lexer, expression parser, symbol table, layout and section
   placement, directives, dump/listing writers, and CLI (`5163a8f`, `78939dd`,
   `8688694`, `5bf2f71`, `ce33bf1`, `4de1040`, `2c289e3`, `661c8a5`,
-  `283fe5c`); CP1 Thumb program added (`52058f4`).
+  `283fe5c`); Thumb instruction encodings (`cbd747f`), branches and stack
+  (`c826005`), literal pools and the factorial golden test (`2c97822`),
+  register data-processing opcodes (`88b0e62`), load/store and multiple-transfer
+  opcodes (`badb840`), and negative CLI tests (`563740a`); CP1 Thumb program
+  added (`52058f4`).
 
 ## CP3
 
