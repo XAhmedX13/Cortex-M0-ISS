@@ -3,6 +3,7 @@
 .thumb
 
 .thumb_func
+.global strlen
 strlen:
     push {r4, r5}       @ store r4 and r5 in the stack
     movs r4, #0         @ r4 = x = 0

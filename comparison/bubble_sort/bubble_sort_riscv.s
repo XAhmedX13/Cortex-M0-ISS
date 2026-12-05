@@ -1,5 +1,5 @@
 .text
-.global bubbleSort
+.globl bubbleSort
 
 bubbleSort:
 
