@@ -23,15 +23,17 @@ uint32_t r[16]; /* r[13] = sp, r[14] = lr, r[15] = pc */
 int N, Z, C, V; /* the APSR flags */
 uint64_t instret;
 uint64_t cycles;
-static bool cpu_m0plus = false;
-static uint64_t max_instr = MAX_INSTR; // default to 100m
-static FILE *trace_file;               // Open trace output stream, default to NULL (not requested trace)
-static bool exit_requested;
-static int exit_status;
-static int input_pending[2], input_count;
-static uint32_t text_start;
-static uint64_t text_end; // 64 bits to avoid overflow
-static bool has_text;
+bool cpu_m0plus = false;
+uint64_t max_instr = MAX_INSTR; // default to 100m
+FILE *trace_file;               // Open trace output stream, default to NULL (not requested trace)
+bool exit_requested;
+int exit_status;
+int input_pending[2], input_count;
+uint32_t text_start;
+uint64_t text_end; // 64 bits to avoid overflow
+bool has_text;
+uint32_t rand_state = 2463534242u;
+bool trace_enabled = true;
 
 struct memory_write
 {
@@ -39,19 +41,19 @@ struct memory_write
     int size;
 };
 
-static struct memory_write writes[16];
-static size_t write_count;
-static int recording_writes;
+struct memory_write writes[16];
+size_t write_count;
+int recording_writes;
 
-static void load_error(const char *message)
+void load_error(const char *message)
 {
     fprintf(stderr, "load error: %s\n", message);
     exit(253);
 } // the input program could not be loaded; status 253
 // the loader uses this function before execution
 
-/* Separate fetch diagnostics from data-access diagnostics. */
-static uint32_t fetch_halfword(uint32_t addr);
+// separate fetch diagnostics from data-access diagnostics
+uint32_t fetch_halfword(uint32_t addr);
 
 void fault(const char *kind)
 {
@@ -59,7 +61,7 @@ void fault(const char *kind)
     exit(255);
 }
 
-/* Pointer to the byte at addr, or NULL if addr is unmapped. */
+// Pointer to the byte at addr, or NULL if addr is unmapped
 uint8_t *mem_ptr(uint32_t addr)
 {
     if (addr - ROM_BASE < ROM_SIZE)
@@ -79,6 +81,7 @@ uint32_t read_mem(uint32_t addr, int size) /* size = 1, 2 or 4 */
     uint32_t v = 0;
     for (int i = size - 1; i >= 0; i--) /* little-endian */
         v = (v << 8) | p[i];
+
     return v;
 }
 
@@ -94,13 +97,15 @@ void write_mem(uint32_t addr, uint32_t v, int size)
         if (write_count >= sizeof writes / sizeof writes[0])
             abort();
         uint32_t mask = size == 4 ? UINT32_MAX : (1u << (size * 8)) - 1;
+
         writes[write_count++] = (struct memory_write){addr, v & mask, size};
     }
+
     for (int i = 0; i < size; i++)
         ram[addr - RAM_BASE + i] = (uint8_t)(v >> (8 * i));
 }
 
-/* readelf reserves 35 characters for up to sixteen bytes. Never parse ASCII. */
+// readelf reserves 35 characters for up to sixteen bytes. Never parse ASCII
 
 void load_dump(const char *path)
 {
@@ -115,6 +120,7 @@ void load_dump(const char *path)
     text_end = 0; // reseting section metadata
     int in_text = 0;
     size_t count = 0;
+
     char line[256];
     while (fgets(line, sizeof line, f))
     {
@@ -133,8 +139,10 @@ void load_dump(const char *path)
         char *end;
         errno = 0;
         unsigned long long address = strtoull(s, &end, 16);
+
         if (errno || end == s || address > UINT32_MAX || *end != ' ')
             load_error("invalid address"); // prevent an oversized address from being silently truncated into a valid-looking 32-bit address
+
         s = end + 1;
         size_t len = strcspn(s, "\r\n");
         if (len > 35)
@@ -150,20 +158,28 @@ void load_dump(const char *path)
                     load_error("incomplete byte");
                 continue;
             }
+
             if (!isxdigit(c))
                 load_error("invalid hex data");
+
             int digit = c <= '9' ? c - '0' : tolower(c) - 'a' + 10;
+
             if (high < 0)
             {
                 high = digit;
                 continue;
             }
+
             if (address > UINT32_MAX)
                 load_error("address overflow");
+
             uint8_t *p = mem_ptr((uint32_t)address);
+
             if (!p)
                 load_error("address outside ROM/RAM");
+
             *p = (uint8_t)((high << 4) | digit); // each pair of hexadecimal digits becomes one byte
+
             if (in_text)
             {
                 if (!has_text || address < text_start)
@@ -180,6 +196,7 @@ void load_dump(const char *path)
         if (high >= 0 || !bytes)
             load_error("incomplete data line");
     }
+
     if (ferror(f))
         load_error("cannot read dump");
     fclose(f);
@@ -187,7 +204,7 @@ void load_dump(const char *path)
         load_error("no data lines found");
 }
 
-static uint32_t fetch_halfword(uint32_t addr)
+uint32_t fetch_halfword(uint32_t addr)
 {
     uint32_t saved_pc = r[15];
     r[15] = addr;
@@ -200,7 +217,7 @@ static uint32_t fetch_halfword(uint32_t addr)
 // if the fetch succeeds, the original PC is restored.
 
 // The driver handles a trailing wide-looking halfword as data
-static int disassemble_text(void)
+int disassemble_text(void)
 {
     if (!has_text)
         load_error("no .text section found"); // checks that .text exists, then walks its extent
@@ -221,9 +238,11 @@ static int disassemble_text(void)
             }
             hw2 = (uint16_t)read_mem(pc + 2, 2);
         }
+
         struct decodedInstruction instruction = decode(hw, hw2, pc);
         char assembly[256];
         disassemble(instruction, pc, assembly, sizeof assembly);
+
         if (wide)
             printf("%08" PRIx32 ": %04x%04x %s\n", pc, hw, hw2, assembly);
         else
@@ -233,25 +252,35 @@ static int disassemble_text(void)
     return 0;
 }
 
+void set_result_u64(uint64_t value)
+{
+    r[0] = (uint32_t)value;
+    r[1] = (uint32_t)(value >> 32);
+}
+
 void reset(void)
 {
     memset(r, 0, sizeof r);
     N = Z = C = V = 0;
+
     instret = 0;
     cycles = 0;
     exit_requested = false;
     exit_status = 0;
     input_count = 0;
+
     r[13] = read_mem(0, 4) & ~3u; /* initial sp   */
     // 3u has its bottom two bits set
     // its complement has those bits clear,
     // ANDing with it clears SP bits 0 and 1.
+
     uint32_t pc = read_mem(4, 4); /* reset vector */
     r[15] = pc;                   /* diagnostic uses the reset vector */
     if (!(pc & 1))
         fault("INVSTATE");
     r[15] = pc & ~1u;
     r[14] = 0xFFFFFFFFu;
+    trace_enabled = true;
 }
 // reset() explicitly resets registers, flags, the retirement counter, exit state, and pending-input state,
 // including when called after state has already changed, as several values depends on them
@@ -263,12 +292,12 @@ void set_nz(uint32_t x)
 }
 
 // Two bytes of lookahead let GETINT leave a sign with no digits unread
-static int input_byte(void)
+int input_byte(void)
 {
     return input_count ? input_pending[--input_count] : getchar();
 }
 
-static void unread_byte(int c)
+void unread_byte(int c)
 {
     if (c != EOF)
         input_pending[input_count++] = c;
@@ -276,7 +305,7 @@ static void unread_byte(int c)
 
 // GETCHAR and GETINT share these helpers so input read ahead by GETINT remains visible to the next service
 
-static uint32_t input_integer(void)
+uint32_t input_integer(void)
 {
     int c;
     do
@@ -306,6 +335,39 @@ static uint32_t input_integer(void)
     return sign == '-' ? 0u - value : value;
 }
 
+uint32_t next_random(void)
+{
+    uint32_t x = rand_state;
+    // Xorshift32 algorithm, period 2^32-1
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+
+    rand_state = x;
+    return x;
+}
+
+void dump_memory(uint32_t address, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ) {
+        uint32_t row_address = address + i;
+
+        fprintf(stderr, "%08" PRIx32 ":", row_address);
+
+        uint32_t row_count = count - i;
+        if (row_count > 16)
+            row_count = 16; // dump at most 16 bytes per row
+
+        for (uint32_t j = 0; j < row_count; ++j) {
+            uint8_t byte = (uint8_t)read_mem(address + i + j, 1); // invalid addresses will fault
+            fprintf(stderr, " %02" PRIx8, byte);
+        }
+
+        fputc('\n', stderr);
+        i += row_count;
+    }
+}
+
 void svc(int n)
 {
     switch (n)
@@ -314,29 +376,36 @@ void svc(int n)
         exit_requested = true;
         exit_status = r[0] & 0xff;
         break; /* EXIT    */
+
     case 0x10:
         putchar(r[0] & 0xff);
         break; /* PUTCHAR */
     // retains its original low-byte behavior
+
     case 0x11:
         for (uint32_t a = r[0]; read_mem(a, 1); a++) /* PUTS    */
             putchar(read_mem(a, 1));
         break;
+
     case 0x12:
         printf("%d", (int32_t)r[0]);
         break; /* PUTINT  */
+
     case 0x13:
         printf("0x%08" PRIX32, r[0]);
         break; // PUTHEX: prints a lowercase 0x prefix followed by eight uppercase hex digits
+
     case 0x14:
     { // GETCHAR
         int c = input_byte();
         r[0] = c == EOF ? UINT32_MAX : (uint32_t)c;
         break;
     }
+
     case 0x15:
         r[0] = input_integer();
         break; // GETINT
+
     case 0x22:
     { // READ
         if (r[0] != 0)
@@ -392,7 +461,7 @@ void svc(int n)
 
     case 0x40:
     { // DUMP_REGS
-        static const char *names[] = {
+        const char *names[] = {
             "r0", "r1", "r2", "r3",
             "r4", "r5", "r6", "r7",
             "r8", "r9", "r10", "r11",
@@ -405,25 +474,46 @@ void svc(int n)
         break;
     }
 
+    case 0x31: { // CYCLES
+        set_result_u64(cycles + 1);
+        break;
+    }
+
+    case 0x32: // RAND
+        r[0] = next_random();
+        break;
+
+    case 0x41: // DUMP_MEM
+        dump_memory(r[0], r[1]);
+        break;
+
+    case 0x42: // TRACE_ON
+        trace_enabled = true;
+        break;
+
+    case 0x43: // TRACE_OFF
+        trace_enabled = false;
+        break;
+
     default:
         fault("UNDEFINED");
     }
 }
 
 // for sorting addresses
-static int compare_writes(const void *a, const void *b)
+int compare_writes(const void *a, const void *b)
 {
     const struct memory_write *x = a, *y = b;
     return (x->addr > y->addr) - (x->addr < y->addr);
 }
 
 // for writing an instruction trace
-static void trace_instruction(uint32_t pc, uint32_t hw, uint32_t hw2,
+void trace_instruction(uint32_t pc, uint32_t hw, uint32_t hw2,
                               int wide, const uint32_t before[15])
 {
-    if (!trace_file)
+    if (!trace_file || !trace_enabled)
         return;
-    static const char *names[] = {
+    const char *names[] = {
         "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
         "r8", "r9", "r10", "r11", "r12", "sp", "lr"};
     fprintf(trace_file, "%08" PRIx32 " %04" PRIx32, pc, hw);
@@ -493,7 +583,7 @@ int cond_passed(int cond)
     return 1;
 }
 
-static uint64_t branch_penalty(void)
+uint64_t branch_penalty(void)
 {
     return cpu_m0plus ? 1u : 2u;
 }
@@ -1013,9 +1103,9 @@ void step(void)
     cycles += instruction_cycles;
 }
 
-static int usage(const char *program)
+int usage(const char *program)
 {
-    fprintf(stderr, "usage: %s [--disasm] [--max-instr N] [--trace FILE] PROGRAM\n", program);
+    fprintf(stderr, "usage: %s [--disasm] [--max-instr N] [--trace FILE] [--seed N] [--cpu m0|m0plus] PROGRAM\n", program);
     return 2;
 } // CLI errors return status 2
 
@@ -1044,6 +1134,31 @@ int main(int argc, char **argv)
             char *end; // zero is accepted; it prevents any instruction from executing
             max_instr = strtoull(argv[i], &end, 10);
             if (errno || *end)
+                return usage(argv[0]);
+        }
+        else if (!strcmp(argv[i], "--seed"))
+        {
+            if (++i == argc || !argv[i][0])
+                return usage(argv[0]);
+
+            errno = 0;
+            char *end;
+            unsigned long long value = strtoull(argv[i], &end, 0);
+            if (errno || *end || value > UINT32_MAX)
+                return usage(argv[0]);
+
+            rand_state = (uint32_t)value;
+        }
+        else if (!strcmp(argv[i], "--cpu"))
+        {
+            if (++i == argc)
+                return usage(argv[0]);
+
+            if (!strcmp(argv[i], "m0"))
+                cpu_m0plus = false;
+            else if (!strcmp(argv[i], "m0plus"))
+                cpu_m0plus = true;
+            else
                 return usage(argv[0]);
         }
         else if (argv[i][0] == '-' || program)
