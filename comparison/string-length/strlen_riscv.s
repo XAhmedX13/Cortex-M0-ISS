@@ -1,5 +1,5 @@
 .text
-
+.globl strlen
 strlen:
     addi sp, sp, -4     # reserve space in the stack for s0
     sw s0, 0(sp)        # store s0 in the stack
