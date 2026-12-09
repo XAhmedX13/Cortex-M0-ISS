@@ -1,0 +1,79 @@
+	.file	"64bit_sum.c"
+	.option nopic
+	.attribute arch, "rv32i2p1"
+	.attribute unaligned_access, 0
+	.attribute stack_align, 16
+	.text
+	.align	2
+	.globl	main
+main:
+	call	sum_sixteen
+	addi	sp,sp,-16
+	sw	a0,0(sp)
+	mv	a0,a1
+	li	a7,34
+	ecall
+	lw	a0,0(sp)
+	li	a7,34
+	ecall
+	li	a7,10
+	ecall
+	.align	2
+	.globl	sum_sixteen
+	.type	sum_sixteen, @function
+sum_sixteen:
+	lui	a5,%hi(values)
+	addi	a5,a5,%lo(values)
+	addi	a6,a5,128
+	li	a0,0
+	li	a1,0
+.L2:
+	lw	a4,0(a5)
+	lw	a2,4(a5)
+	addi	a5,a5,8
+	add	a4,a0,a4
+	sltu	a3,a4,a0
+	add	a1,a1,a2
+	mv	a0,a4
+	add	a1,a3,a1
+	bne	a5,a6,.L2
+	ret
+	.size	sum_sixteen, .-sum_sixteen
+	.section	.rodata
+	.align	3
+	.type	values.0, @object
+	.size	values.0, 128
+values:
+	.word	-1
+	.word	0
+	.word	1
+	.word	0
+	.word	3
+	.word	0
+	.word	4
+	.word	0
+	.word	5
+	.word	0
+	.word	6
+	.word	0
+	.word	7
+	.word	0
+	.word	8
+	.word	0
+	.word	9
+	.word	0
+	.word	10
+	.word	0
+	.word	11
+	.word	0
+	.word	12
+	.word	0
+	.word	13
+	.word	0
+	.word	14
+	.word	0
+	.word	15
+	.word	0
+	.word	16
+	.word	0
+	.ident	"GCC: (13.2.0-11ubuntu1+12) 13.2.0"
