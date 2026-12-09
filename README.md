@@ -1,64 +1,64 @@
 # Cortex-M0 Instruction Set Simulator
 
-CSCE 2303 project in C. The simulator loads readelf section dumps, decodes the
-43-instruction course subset, disassembles programs, and implements the Core SVC
-services through CP3.
+This CSCE 2303 project is a C simulator for the course's 43-instruction ARMv6-M
+Thumb subset. It loads readelf-style section dumps, disassembles code, and runs
+Thumb assembly and freestanding C programs. It supports the core SVCs, Cortex-M0
+and Cortex-M0+ cycle counting, and the debugging SVCs for seeded random words,
+memory dumps, and trace control.
 
 ## Build and run
 
+From the repository root on Linux or WSL, use a host C compiler:
+
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Werror -o iss iss.c decoder.c disassembler.c
+./iss examples/fact.dump
 ./iss --disasm public-tests/cp1/allinsn/prog.dump
-./iss --trace trace.txt public-tests/cp2/fact/prog.dump
-python3 public-tests/run_tests.py --iss ./iss cp1 cp2 cp3
-bash tests/read-boundary/run.sh ./iss
+./iss --trace trace.txt --cpu m0plus examples/fact.dump
 ```
 
-Verified on Ubuntu/WSL on November 28, 2026: all 3 CP1, 9 CP2, and 26 CP3 public
-tests pass (38/38), as do both original READ-boundary tests. This does not prove
-coverage of every required encoding or hidden-test correctness. Final extensions
-remain separate work. See [RUNTIME.md](RUNTIME.md) for runtime interfaces.
+| Option | Behavior |
+| --- | --- |
+| `--disasm` | Print the `.text` disassembly without executing the program. |
+| `--trace FILE` | Write the instruction trace to a file. |
+| `--max-instr N` | Stop after `N` retired instructions. The default is 100,000,000. |
+| `--seed N` | Set the starting state for `RAND`. The default is 2463534242. |
+| `--cpu m0\|m0plus` | Select the timing model used by `CYCLES`. The default is `m0`. |
 
-## Our Thumb programs
+See [BUILDING.md](BUILDING.md) for guest program templates and build instructions,
+and [RUNTIME.md](RUNTIME.md) for simulator internals.
 
-Thumb sources, RV32I counterparts, and program dumps are in `cp1-programs/`.
-The standalone population-count harness is
-`cp1-programs/population_count_harness.s`, with its matching `.dump`.
+## Programs and comparison study
 
-To rebuild it with the Arm toolchain installed:
+- [cp1-programs/](cp1-programs/) contains Thumb and RV32I versions of `count_char`,
+  `sum_even`, `population_count`, and `range_count_sum`, plus their Thumb dumps.
+  The first three dumps contain only `.text` and can be disassembled directly.
+  To run those functions, link them with a caller and vector table using the
+  assembly template in [BUILDING.md](BUILDING.md). The `range_count_sum` dump
+  already includes startup code.
+- [comparison/](comparison/) contains string length, bubble sort, recursive
+  Fibonacci, and the sum of sixteen 64-bit integers. It includes C and assembly
+  sources, compiler-generated assembly for both architectures, runnable Thumb
+  dumps, and saved M0 and M0+ traces under each program's `cycles_counting/`
+  directory.
+- [tools/asm/](tools/asm/README.md) contains the Python Thumb assembler, which
+  generates readelf-style dumps and optional listings.
+
+## Tests
+
+Run the public simulator suite, the original READ and fault fixtures, and the
+Python assembler suite from the repository root:
 
 ```sh
-python3 tools/build_dump.py cp1-programs/population_count_harness.s
+python3 public-tests/run_tests.py --iss ./iss all
+bash tests/read-boundary/run.sh ./iss
+python3 public-tests/run_tests.py --iss ./iss ../tests/faults ../tests/instruction-edge-cases
+python3 -m unittest discover tools/asm/tests
 ```
 
-See [BUILDING.md](BUILDING.md) for Compiler Explorer and offline build instructions.
-Homework-port refiss checks and same-input RARS comparisons remain to be recorded;
-the READ-boundary reference checks below do not establish those comparisons.
+The public suite covers disassembly, instruction execution, faults, SVCs, cycle
+timing on both cores, and trace controls. Additional fixtures live in
+[tests/](tests/), including arithmetic edge cases, instruction edge cases,
+[faults](tests/faults/README.md), and [READ boundaries](tests/read-boundary/README.md).
 
-## READ-boundary tests
-
-[tests/read-boundary/README.md](tests/read-boundary/README.md) describes the sources,
-dumps, exact inputs, expected outputs/statuses, and shell runner.
-
-- `valid-boundary`: zero-byte requests, a short read ending at RAM's final byte,
-  and EOF with invalid buffers. Input is exactly `AB`; expected exit status is 0.
-- `out-boundary`: actual input exceeds the writable destination. Input is exactly
-  `ABC`; expected status is 255 with `FAULT BUS at pc=0x00000106` on stderr.
-
-On November 28, 2026, user-provided refiss v1.1 results reported those exit statuses.
-The reference traces (44 and 3 retired instructions respectively) are saved as
-`*.expected.trace` and match fresh simulator traces line for line. The simulator's
-stdout/stderr also match the expected files; refiss stdout/stderr were not
-separately supplied in the verification record.
-
-## Submission checklist
-
-Include sources, dumps, tests, build/run instructions, and
-[CONTRIBUTIONS.md](CONTRIBUTIONS.md) in each checkpoint tag. Review teammates' code,
-record the remaining reference comparisons, and submit the repository URL and
-checkpoint tag through Canvas. The current checkout has no `cp3` tag.
-
-The full project requires at least twelve original tests, at least four per
-member. Ali's READ-boundary pair accounts for two programs; two more remain for
-his individual minimum. Final extensions, the team comparison report, and each
-member's reflection are separate deliverables.
+See [CONTRIBUTIONS.md](CONTRIBUTIONS.md) for each team member's work.

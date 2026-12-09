@@ -1,40 +1,37 @@
 # Runtime integration
 
-Build from the repository root:
-
-```sh
-gcc -std=c11 -O2 -Wall -Wextra -o iss iss.c decoder.c disassembler.c
-python3 public-tests/run_tests.py --iss ./iss cp1 cp2
-```
-
-The root-level `iss.c` is the active simulator. To run every public checkpoint,
-replace `cp1 cp2` with `all` in the test command above.
+The root-level `iss.c` is the simulator entry point. See [README.md](README.md)
+for build, run, and test commands.
 
 ## Interfaces
 
-- `load_dump()` populates ROM/RAM. Private `text_start` and exclusive `text_end`
-  describe the loaded `.text` extent. `--disasm` calls the existing `decode()`
-  and `disassemble()` functions without resetting or executing the machine.
-  A final complete halfword that resembles a wide prefix but has no second
-  halfword is printed as `.short` data. Execution still requires the second
-  halfword of a wide instruction to be fetched normally.
-- During `step()`, `r[15]` is the current instruction address. PC operands must
-  read that address plus four. Set local `next` for branches; update `r[15]`
-  only at successful retirement.
-- Every instruction that writes SP must clear its bottom two bits. Reset already
-  masks the initial SP; this rule must also be enforced in instruction execution.
-- Use `read_mem(addr, size)` and `write_mem(addr, value, size)` for data accesses.
-  Sizes are 1, 2, or 4. Helpers check alignment before mapping/protection.
-  Writes through `write_mem` are captured for tracing, including unchanged values.
-- Use `fetch_halfword()` for instruction fetches so failed fetch diagnostics
-  report the attempted address. Use `fault(kind)` for instruction faults while
-  `r[15]` still identifies the current instruction. Faults terminate with 255
-  before retirement or trace output.
-- Keep the shared end of `step()` for PC update, `instret`, and tracing.
-  Never retire or trace inside an instruction implementation.
-- `svc()` preserves flags. EXIT requests termination; `main()` returns its status
-  after the shared retirement and trace path. SVC writes are excluded from the
-  instruction write log. Future service memory accesses should use the same
-  memory helpers while recording is disabled.
-- The trace logs changed r0-r12, SP, LR, address-sorted memory writes, then NZCV.
-  BL encodings must retain the first halfword first.
+- `load_dump()` populates ROM and RAM. `text_start` and the exclusive
+  `text_end` describe the loaded `.text` extent. `--disasm` calls `decode()`
+  and `disassemble()` without resetting or executing the machine. A final
+  complete halfword that resembles a wide prefix is printed as `.short` if
+  the second halfword is missing from `.text`. Execution fetches the second
+  halfword normally.
+- During `step()`, `r[15]` holds the current instruction address. PC operands
+  read that address plus four. Branches set local `next`, and the shared
+  retirement path updates `r[15]`. Reset and instruction writes to SP clear
+  its bottom two bits.
+- `read_mem(addr, size)` and `write_mem(addr, value, size)` handle 1-, 2-, and
+  4-byte data accesses. They check alignment before mapping and protection.
+  Instruction writes through `write_mem` are captured for tracing, including
+  writes that leave the value unchanged.
+- `fetch_halfword()` reports the attempted address if a fetch fails.
+  Instruction faults report the current instruction address and exit with
+  status 255 before retirement or trace output.
+- The shared end of `step()` updates the PC, increments `instret`, writes the
+  trace, and adds the instruction's cycles to the total. Each retired
+  instruction costs one cycle, plus one per data transfer, the taken-branch
+  penalty where applicable, and one extra for BL. The branch penalty is two
+  cycles on M0 and one on M0+.
+- `svc()` preserves flags. `INSTRET` and `CYCLES` return 64-bit counts in
+  `r0` (low) and `r1` (high), including the current SVC. Every SVC costs one
+  cycle, and service memory writes are excluded from the instruction trace.
+  `EXIT` requests termination after retirement.
+- The trace logs changed r0-r12, SP, and LR, followed by address-sorted memory
+  writes and NZCV. BL encodings print the first halfword first. With
+  `--trace FILE`, `TRACE_ON` includes its own line and `TRACE_OFF` omits its
+  own line. Without a trace file, both services produce no trace output.

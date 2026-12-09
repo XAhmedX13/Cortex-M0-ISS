@@ -1,27 +1,29 @@
-# Contributions — CP1, CP2 and CP3
+# Contributions
 
-Based on repository history; imported starter files and public tests are course material.
+## Ahmed Mostafa (XAhmedX13)
 
-- **Ahmed Mostafa (XAhmedX13):** Decoder and disassembler (`1bce14f`);
-  Thumb `sum_even` homework port (`c71b436`); branch integration.
-- **Hazem Nasr (HazeMOONium):** Instruction execution in `iss.c`, including
-  arithmetic, flags, branches, and memory operations (`414e38c`); Thumb
-  `count_char` port (`64f8563`); assembly artifacts and runnable harnesses for
-  both initial ports (`77709e4`, `085d416`).
-- **Ali Hosny (Ali-Hosny):** Dump loader, memory checks, reset, console SVCs,
-  command-line options, disassembly driver, and tracing (`f714c68`, merged as
-  `594f4ba`); `population_count` port and MOV/MVN/shift execution fixes included
-  in `594f4ba`. Added two original READ-boundary programs with dumps, exact inputs, expected stdout/stderr and exit statuses, saved reference traces, and a shell runner (`271c54a`).
-- **Yusif (YUSIFABOOD):** Python Thumb assembler foundation in `tools/asm/`:
-  error collection, lexer, expression parser, symbol table, layout and section
-  placement, directives, dump/listing writers, and CLI (`5163a8f`, `78939dd`,
-  `8688694`, `5bf2f71`, `ce33bf1`, `4de1040`, `2c289e3`, `661c8a5`,
-  `283fe5c`); Thumb instruction encodings (`cbd747f`), branches and stack
-  (`c826005`), literal pools and the factorial golden test (`2c97822`),
-  register data-processing opcodes (`88b0e62`), load/store and multiple-transfer
-  opcodes (`badb840`), and negative CLI tests (`563740a`); CP1 Thumb program
-  added (`52058f4`).
+- Implemented and refined the Thumb decoder and disassembler.
+- Ported `sum_even` to Thumb and wrote the bubble-sort comparison in C, Thumb, and RV32I.
+- Added instruction tests for BLX through a function pointer, LDM with the base register in the list, register-shift boundaries, and undefined instructions.
+- Implemented cycle accounting in `step()` for Cortex-M0 and Cortex-M0+, including memory transfers and taken branches.
 
-- A strict Linux/WSL build passed all 38 public CP1-CP3 tests and both original
-  READ-boundary tests on November 28, 2026. Passing public tests does not
-  establish complete encoding coverage or hidden-test correctness.
+## Hazem Nasr (HazeMOONium)
+
+- Implemented Thumb instruction execution in `step()`, including arithmetic, logic, shifts, flags, branches and calls, loads and stores, multiple transfers, and stack operations.
+- Ported `count_char` to Thumb and assembled homework programs and runnable harnesses.
+- Wrote arithmetic tests for addition carry, subtraction borrow, ADC and SBC, NEG, and CMN.
+- Wrote the string-length comparison in C, Thumb, and RV32I. Prepared comparison builds, linked Thumb dumps, disassemblies, object files for code-size measurements, and execution traces.
+
+## Ali Hosny (Ali-Hosny)
+
+- Implemented the dump loader, memory map and access checks, reset, fault reporting, command-line handling, disassembly driver, and instruction tracing.
+- Implemented the core SVCs and the extended SVC handlers for `CYCLES`, `RAND`, `DUMP_MEM`, `TRACE_ON`, and `TRACE_OFF`.
+- Ported `population_count` to Thumb and corrected simulator behavior for register and shift operands, SP and PC handling, and extend and reverse instructions.
+- Added READ boundary tests and tests for undefined-instruction, unaligned-access, and invalid-state faults.
+- Wrote the comparison program that sums sixteen 64-bit integers in C, Thumb, and RV32I, and collected M0 and M0+ cycle measurements for all four comparison programs.
+
+## Yusif Abood (YUSIFABOOD)
+
+- Built the Python Thumb assembler, including source parsing, symbol resolution, section layout, directives, instruction encoding, literal pools, and dump and listing output.
+- Added assembler encoding tests, a factorial reference dump test, and negative command-line tests.
+- Ported `range_count_sum` to Thumb and wrote the recursive Fibonacci comparison in C, Thumb, and RV32I.
