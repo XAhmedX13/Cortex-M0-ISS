@@ -1,6 +1,6 @@
     .syntax unified
-    .cpu cortex-m0
-    .thumb
+    .cpu cortex-m
+    .thumb0
 
     .section .vectors, "a"
     .word 0x20040000            @ Initial stack pointer
