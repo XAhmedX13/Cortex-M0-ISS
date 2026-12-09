@@ -47,5 +47,7 @@ unsigned long long sum_sixteen(void)
 
 int main() {
     unsigned long long sum = sum_sixteen();
+    iss_puthex((unsigned)(sum >> 32));
+    iss_puthex((unsigned)sum);
     return 0;
 }

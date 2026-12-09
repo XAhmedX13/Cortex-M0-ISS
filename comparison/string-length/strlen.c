@@ -36,5 +36,7 @@ size_t my_strlen(const char *s) {
 }
 
 int main() {
-    my_strlen("It is already 3:00 AM!");
+    size_t len = my_strlen("It is already 3:00 AM!");
+    iss_puthex((unsigned)len);
+    return 0;
 }

@@ -39,5 +39,6 @@ unsigned fibonacci(unsigned n)
 
 int main() {
     unsigned fib = fibonacci(15);
+    iss_puthex(fib);
     return 0;
 }
