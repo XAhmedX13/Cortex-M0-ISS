@@ -18,22 +18,22 @@
 #define RAM_SIZE (256u << 10) /* 256 KB */
 #define MAX_INSTR 100000000ull
 
-uint8_t rom[ROM_SIZE], ram[RAM_SIZE];
+uint8_t rom[ROM_SIZE], ram[RAM_SIZE]; // simulated ROM and RAM
 uint32_t r[16]; /* r[13] = sp, r[14] = lr, r[15] = pc */
 int N, Z, C, V; /* the APSR flags */
-uint64_t instret;
-uint64_t cycles;
-bool cpu_m0plus = false;
+uint64_t instret; // retired instruction count
+uint64_t cycles; // simulated cycle count
+bool cpu_m0plus = false; // use Cortex-M0+ timing
 uint64_t max_instr = MAX_INSTR; // default to 100m
 FILE *trace_file;               // Open trace output stream, default to NULL (not requested trace)
-bool exit_requested;
-int exit_status;
-int input_pending[2], input_count;
-uint32_t text_start;
+bool exit_requested; // guest requested exit
+int exit_status; // requested exit status
+int input_pending[2], input_count; // input lookahead buffer and byte count
+uint32_t text_start; // lowest loaded .text address
 uint64_t text_end; // 64 bits to avoid overflow
-bool has_text;
-uint32_t rand_state = 2463534242u;
-bool trace_enabled = true;
+bool has_text; // whether .text bytes were loaded
+uint32_t rand_state = 2463534242u; // pseudorandom generator state
+bool trace_enabled = true; // whether instruction tracing is enabled
 
 struct memory_write
 {
@@ -41,9 +41,9 @@ struct memory_write
     int size;
 };
 
-struct memory_write writes[16];
-size_t write_count;
-int recording_writes;
+struct memory_write writes[16]; // memory writes for the current instruction
+size_t write_count; // number of recorded writes
+int recording_writes; // whether to record memory writes
 
 void load_error(const char *message)
 {
@@ -107,51 +107,83 @@ void write_mem(uint32_t addr, uint32_t v, int size)
 
 // readelf reserves 35 characters for up to sixteen bytes. Never parse ASCII
 
+/*
+purpose: Load bytes from a readelf hex dump into simulated ROM and RAM.
+        Track the lowest .text address and the exclusive end of .text for disassembly.
+input: path points to the dump file to open in text mode.
+output: No return value. Updates mapped memory and the .text bounds. An open failure,
+        malformed or unreadable dump, or dump with no data terminates with status 253.
+helper functions used: mem_ptr maps guest addresses to ROM or RAM bytes,
+                        and load_error reports an invalid dump and terminates.
+*/
 void load_dump(const char *path)
 {
+    // open the dump for line-by-line reading.
     FILE *f = fopen(path, "r");
     if (!f)
     {
+        // report the path and the system error before exiting with the loader status.
         perror(path);
         exit(253);
     }
+    
     has_text = false;
     text_start = 0;
     text_end = 0; // reseting section metadata
-    int in_text = 0;
+    // track whether the current section is .text.
+    bool in_text = false;
+    // count bytes loaded across all sections.
     size_t count = 0;
 
-    char line[256];
+    char line[256]; // process one buffered line at a time.
+
     while (fgets(line, sizeof line, f))
     {
+        // reject a line that filled the buffer before its newline or end of file.
         if (!strchr(line, '\n') && !feof(f))
             load_error("line too long"); // additional defensive behavior
+        
+        // skip indentation before checking the line prefix.
         char *s = line;
         while (*s == ' ' || *s == '\t')
             s++;
+        
+        // section headers switch the parser into or out of .text tracking.
         if (strncmp(s, "Hex dump of section ", 20) == 0)
         {
             in_text = strncmp(s, "Hex dump of section '.text':", 27) == 0; // updating the current section
             continue;
         }
+
+        // ignore lines that lack the data-row address prefix.
         if (strncmp(s, "0x", 2) != 0)
             continue;
         char *end;
+
+        // clear errno so the conversion check reflects this address.
         errno = 0;
         unsigned long long address = strtoull(s, &end, 16);
 
+        // require a valid 32-bit address followed by the dump field separator.
         if (errno || end == s || address > UINT32_MAX || *end != ' ')
             load_error("invalid address"); // prevent an oversized address from being silently truncated into a valid-looking 32-bit address
 
+        // start just after the address separator and cap parsing at the hex column.
         s = end + 1;
         size_t len = strcspn(s, "\r\n");
         if (len > 35)
             len = 35;
+        
+        // use -1 to indicate that there is no high nibble waiting for a pair.
         int high = -1;
+        // count complete bytes on this row to detect an empty data field.
         size_t bytes = 0;
+
         for (size_t i = 0; i < len; i++)
         {
+            // convert to unsigned char for the character classification and conversion calls.
             unsigned char c = (unsigned char)s[i];
+            // allow separators only between complete bytes.
             if (c == ' ' || c == '\t')
             {
                 if (high >= 0)
@@ -159,20 +191,24 @@ void load_dump(const char *path)
                 continue;
             }
 
+            // require a hexadecimal digit before converting the nibble.
             if (!isxdigit(c))
                 load_error("invalid hex data");
 
             int digit = c <= '9' ? c - '0' : tolower(c) - 'a' + 10;
 
+            // save the first nibble and wait for the second digit.
             if (high < 0)
             {
                 high = digit;
                 continue;
             }
 
+            // check the running address before narrowing it for the memory lookup.
             if (address > UINT32_MAX)
                 load_error("address overflow");
 
+            // resolve the guest address to a byte in ROM or RAM.
             uint8_t *p = mem_ptr((uint32_t)address);
 
             if (!p)
@@ -180,25 +216,33 @@ void load_dump(const char *path)
 
             *p = (uint8_t)((high << 4) | digit); // each pair of hexadecimal digits becomes one byte
 
+            // extend the .text bounds only for bytes belonging to that section.
             if (in_text)
             {
+                // use the first .text byte or a lower subsequent address as the start.
                 if (!has_text || address < text_start)
                     text_start = (uint32_t)address;
+                
+                // record the largest address past a loaded .text byte as the exclusive end.
                 if (address + 1 > text_end)
                     text_end = address + 1;
                 has_text = true;
             }
+            // advance to the next guest byte, clear the nibble state, and update both counts.
             address++;
             high = -1;
             count++;
             bytes++;
         }
+        // require at least one complete byte and reject an unmatched final digit.
         if (high >= 0 || !bytes)
             load_error("incomplete data line");
     }
 
+    // distinguish a stream read error from a normal end of file.
     if (ferror(f))
         load_error("cannot read dump");
+    // close the input stream before checking whether it supplied any bytes.
     fclose(f);
     if (!count)
         load_error("no data lines found");
@@ -217,38 +261,63 @@ uint32_t fetch_halfword(uint32_t addr)
 // if the fetch succeeds, the original PC is restored.
 
 // The driver handles a trailing wide-looking halfword as data
+
+/*
+purpose: Print a Thumb disassembly listing of the loaded .text address range.
+input: No parameters. Uses simulated memory and the bounds recorded by load_dump.
+output: Writes addresses, encoded halfwords, and assembly to stdout and returns 0
+        on success. A final wide prefix with no room for a second halfword is shown
+        as .short. Missing .text or an incomplete or misaligned halfword is a load error.
+helper functions used:  load_error reports an invalid .text range and terminates,
+                        read_mem reads halfwords, decode interprets the instruction encoding,
+                        and disassemble formats the decoded instruction.
+*/
 int disassemble_text(void)
 {
     if (!has_text)
         load_error("no .text section found"); // checks that .text exists, then walks its extent
+    // walk the loaded range up to its exclusive end using a 64-bit address.
     for (uint64_t address = text_start; address < text_end;)
     {
+        // require an even address with two bytes left for the first halfword.
         if ((address & 1) || address + 2 > text_end)
             load_error("incomplete .text halfword");
+        
+        // use the current guest address as the instruction PC for decoding and formatting.
         uint32_t pc = (uint32_t)address;
+        // read the first halfword and initialize the optional second halfword to zero.
         uint16_t hw = (uint16_t)read_mem(pc, 2), hw2 = 0;
         int wide = (hw >> 11) >= 0x1d; // at each address, it fetches the first halfword and determines whether the encoding indicates a wide instruction
         if (wide)
         {
+            // print a trailing wide prefix as raw data when a full wide instruction does not fit.
             if (address + 4 > text_end)
             {
                 printf("%08" PRIx32 ": %04x .short 0x%04x\n", pc, hw, hw);
+                // consume this halfword without passing a partial instruction to the decoder.
                 address += 2;
                 continue;
             }
+            // read the second halfword for a complete 32-bit encoding.
             hw2 = (uint16_t)read_mem(pc + 2, 2);
         }
 
+        // decode the raw halfwords at this PC.
         struct decodedInstruction instruction = decode(hw, hw2, pc);
         char assembly[256];
+        // format the decoded instruction into the local text buffer.
         disassemble(instruction, pc, assembly, sizeof assembly);
 
+        // print the address, raw encoding, and mnemonic with operands.
         if (wide)
             printf("%08" PRIx32 ": %04x%04x %s\n", pc, hw, hw2, assembly);
         else
             printf("%08" PRIx32 ": %04x %s\n", pc, hw, assembly);
+        
+        // advance by four bytes for a wide encoding or two bytes for a narrow one.
         address += wide ? 4 : 2;
     }
+    // report successful completion of the listing.
     return 0;
 }
 
@@ -258,15 +327,31 @@ void set_result_u64(uint64_t value)
     r[1] = (uint32_t)(value >> 32);
 }
 
+/*
+purpose: Initialize CPU execution state using the program's vector table.
+input:  No parameters. The words at guest addresses 0 and 4 supply the initial
+        stack pointer and the Thumb reset vector, respectively.
+output: No return value. Clears registers, flags, counters, exit state, and pending
+        input count, then sets SP, PC, and LR and enables tracing. A reset vector
+        with bit 0 clear triggers an INVSTATE fault.
+helper functions used:  read_mem reads the initial stack pointer and reset vector,
+                        and fault reports an invalid reset vector and terminates.
+*/
 void reset(void)
 {
+    // clear all general-purpose and special register slots.
     memset(r, 0, sizeof r);
+    // clear the four APSR condition flags.
     N = Z = C = V = 0;
 
+    // start the retired-instruction and cycle counters at zero.
     instret = 0;
     cycles = 0;
+
+    // clear any previous request to end execution and its status.
     exit_requested = false;
     exit_status = 0;
+    // discard buffered input lookahead by resetting its byte count.
     input_count = 0;
 
     r[13] = read_mem(0, 4) & ~3u; /* initial sp   */
@@ -276,10 +361,14 @@ void reset(void)
 
     uint32_t pc = read_mem(4, 4); /* reset vector */
     r[15] = pc;                   /* diagnostic uses the reset vector */
+    // require the Thumb state bit in the reset vector.
     if (!(pc & 1))
         fault("INVSTATE");
+    // clear the Thumb state bit to obtain the address of the first instruction.
     r[15] = pc & ~1u;
+    // initialize the link register to all ones.
     r[14] = 0xFFFFFFFFu;
+    // enable instruction tracing for the new run.
     trace_enabled = true;
 }
 // reset() explicitly resets registers, flags, the retirement counter, exit state, and pending-input state,
@@ -368,83 +457,124 @@ void dump_memory(uint32_t address, uint32_t count)
     }
 }
 
+/*
+purpose: Handle the simulator service selected by a guest Thumb SVC instruction.
+input:  n is the service number encoded in the instruction. Services take guest
+        arguments in r[0] through r[2] as needed.
+output: No C return value. Depending on the service, writes results to r[0] or
+        r[1]:r[0], transfers bytes between guest memory and host streams, prints
+        diagnostics, requests exit, or changes the trace state. An unknown service
+        triggers an UNDEFINED fault.
+helper functions used:  input_byte reads from shared console input, input_integer parses decimal input,
+                        read_mem reads guest memory, write_mem stores bytes in guest RAM,
+                        set_result_u64 splits the cycle result across r[0] and r[1],
+                        next_random generates a pseudorandom word, dump_memory prints guest memory,
+                        and fault handles unknown services.
+*/
 void svc(int n)
 {
+    // dispatch on the SVC immediate supplied by the decoder.
     switch (n)
     {
     case 0x00:
+        // signal the execution loop to stop after the service returns.
         exit_requested = true;
+        // take the process exit status from the low eight bits of r[0].
         exit_status = r[0] & 0xff;
         break; /* EXIT    */
 
     case 0x10:
+        // send the low byte of r[0] to stdout.
         putchar(r[0] & 0xff);
         break; /* PUTCHAR */
-    // retains its original low-byte behavior
 
     case 0x11:
+        // walk the guest string at r[0] until a zero byte is encountered.
         for (uint32_t a = r[0]; read_mem(a, 1); a++) /* PUTS    */
+            // emit the current guest byte to stdout.
             putchar(read_mem(a, 1));
         break;
 
     case 0x12:
+        // interpret r[0] as a signed 32-bit integer and print it in decimal.
         printf("%d", (int32_t)r[0]);
         break; /* PUTINT  */
 
     case 0x13:
+        // print the 32-bit bit pattern in r[0] as hexadecimal.
         printf("0x%08" PRIX32, r[0]);
-        break; // PUTHEX: prints a lowercase 0x prefix followed by eight uppercase hex digits
+        break; // PUTHEX
 
     case 0x14:
     { // GETCHAR
+        // consume a buffered byte first when lookahead is pending.
         int c = input_byte();
+        // return the byte in r[0], using all ones to signal end of input.
         r[0] = c == EOF ? UINT32_MAX : (uint32_t)c;
         break;
     }
 
     case 0x15:
+        // read a decimal integer from the shared input stream into r[0].
         r[0] = input_integer();
         break; // GETINT
 
     case 0x22:
     { // READ
+        // accept only the standard input descriptor for READ.
         if (r[0] != 0)
         {
             r[0] = (uint32_t)-9; // invalid file descriptor, gives 0xFFFFFFF7
             break;
         }
+
+        // take the destination guest address and requested byte count from r[1] and r[2].
         uint32_t addr = r[1];
         uint32_t count = r[2];
+        // track the number of bytes successfully stored in guest memory.
         uint32_t actual = 0;
 
+        // read up to the requested number of bytes.
         while (actual < count)
         {
             int byte = input_byte();
+            // stop on end of input before attempting a guest memory write.
             if (byte == EOF)
                 break;
             // validate only bytes actually obtained from stdin
             write_mem(addr + actual, (uint32_t)byte, 1); // accepts RAM only
+            // count the byte
             actual++;
         }
+        // return the transferred byte count, which can be short at end of input.
         r[0] = actual;
         break;
     }
 
     case 0x23:
     { // WRITE
+        // check that WRITE targets one of the two supported output streams.
         if (r[0] != 1 && r[0] != 2)
         { // 1 for stdout or 2 for stderr, otherwise invalid file descriptor
-            r[0] = (uint32_t)-9;
+            // return the bad-file-descriptor value in r[0].
+            r[0] = (uint32_t)-9; // 0xFFFFFFF7
             break;
         }
+        // select the host stream that corresponds to the guest descriptor.
         FILE *stream = r[0] == 1 ? stdout : stderr;
+        // take the source guest address and requested byte count from r[1] and r[2].
         uint32_t addr = r[1];
         uint32_t count = r[2];
+        
         // validate the entire buffer before producing any output
         for (uint32_t i = 0; i < count; i++)
+            // read each address for validation and discard the byte from this pass.
             (void)read_mem(addr + i, 1);
+        
         for (uint32_t i = 0; i < count; i++)
+            // read the validated guest bytes again and write them to the selected stream.
             fputc((int)read_mem(addr + i, 1), stream);
+        // return the requested byte count in r[0].
         r[0] = count;
         break;
     }
@@ -461,41 +591,49 @@ void svc(int n)
 
     case 0x40:
     { // DUMP_REGS
+        // use register numbers for r0 through r12 and aliases for SP, LR, and PC.
         const char *names[] = {
             "r0", "r1", "r2", "r3",
             "r4", "r5", "r6", "r7",
             "r8", "r9", "r10", "r11",
             "r12", "sp", "lr", "pc"};
 
+        // print all sixteen register values to stderr in register order.
         for (int i = 0; i < 16; i++)
             fprintf(stderr, "%s=%08" PRIx32 " ", names[i], r[i]);
 
+        // append the four condition flags in NZCV order and end the line.
         fprintf(stderr, "NZCV=%d%d%d%d\n", N, Z, C, V);
         break;
     }
 
-    case 0x31: { // CYCLES
+    case 0x31: // CYCLES
+        // include the current SVC cycle and return the 64-bit count in r[1]:r[0].
         set_result_u64(cycles + 1);
         break;
-    }
 
     case 0x32: // RAND
+        // advance the pseudorandom state and return the next word in r[0].
         r[0] = next_random();
         break;
 
     case 0x41: // DUMP_MEM
+        // print r[1] bytes of guest memory starting at r[0] to stderr.
         dump_memory(r[0], r[1]);
         break;
 
     case 0x42: // TRACE_ON
+        // enable subsequent instruction trace output.
         trace_enabled = true;
         break;
 
     case 0x43: // TRACE_OFF
+        // disable subsequent instruction trace output.
         trace_enabled = false;
         break;
 
     default:
+        // report an unsupported service as an undefined-instruction fault.
         fault("UNDEFINED");
     }
 }
@@ -508,8 +646,13 @@ int compare_writes(const void *a, const void *b)
 }
 
 // for writing an instruction trace
+// example output: 00000102 b401 sp=2003fffc [2003fffc]=00000200 NZCV=0000
+// 00000102 is the instruction address, and b401 encodes the 16-bit push {r0}.
+// sp=2003fffc shows the new stack pointer after the push.
+// [2003fffc]=00000200 shows the 32-bit value from r0 written to that address.
+// NZCV=0000 shows that the negative, zero, carry, and overflow flags are all clear.
 void trace_instruction(uint32_t pc, uint32_t hw, uint32_t hw2,
-                              int wide, const uint32_t before[15])
+                            int wide, const uint32_t before[15])
 {
     if (!trace_file || !trace_enabled)
         return;
