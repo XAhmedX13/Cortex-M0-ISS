@@ -349,7 +349,8 @@ uint32_t next_random(void)
 
 void dump_memory(uint32_t address, uint32_t count)
 {
-    for (uint32_t i = 0; i < count; ) {
+    for (uint32_t i = 0; i < count;)
+    {
         uint32_t row_address = address + i;
 
         fprintf(stderr, "%08" PRIx32 ":", row_address);
@@ -358,7 +359,8 @@ void dump_memory(uint32_t address, uint32_t count)
         if (row_count > 16)
             row_count = 16; // dump at most 16 bytes per row
 
-        for (uint32_t j = 0; j < row_count; ++j) {
+        for (uint32_t j = 0; j < row_count; ++j)
+        {
             uint8_t byte = (uint8_t)read_mem(address + i + j, 1); // invalid addresses will fault
             fprintf(stderr, " %02" PRIx8, byte);
         }
@@ -380,7 +382,7 @@ void svc(int n)
     case 0x10:
         putchar(r[0] & 0xff);
         break; /* PUTCHAR */
-    // retains its original low-byte behavior
+        // retains its original low-byte behavior
 
     case 0x11:
         for (uint32_t a = r[0]; read_mem(a, 1); a++) /* PUTS    */
@@ -474,7 +476,8 @@ void svc(int n)
         break;
     }
 
-    case 0x31: { // CYCLES
+    case 0x31:
+    { // CYCLES
         set_result_u64(cycles + 1);
         break;
     }
@@ -509,7 +512,7 @@ int compare_writes(const void *a, const void *b)
 
 // for writing an instruction trace
 void trace_instruction(uint32_t pc, uint32_t hw, uint32_t hw2,
-                              int wide, const uint32_t before[15])
+                       int wide, const uint32_t before[15])
 {
     if (!trace_file || !trace_enabled)
         return;
@@ -647,7 +650,7 @@ void step(void)
     case OP_ADD:
         n = instruction.rn == 15 ? pc + 4u : r[instruction.rn];
         m = instruction.rm == 15 ? pc + 4u : r[instruction.rm];
-        if (instruction.instructionFormat != FMT_ADD_REG &&
+        if (instruction.instructionFormat != FMT_ALU_REG3 &&
             instruction.instructionFormat != FMT_REG2)
         {
             m = instruction.imm;
@@ -669,9 +672,11 @@ void step(void)
         }
         break;
     case OP_ADR:
+    {
         uint32_t aligned_pc = (pc + 4) & ~3u;
         r[instruction.rd] = aligned_pc + instruction.imm;
         break;
+    }
     case OP_ADC:
         n = r[instruction.rn];
         m = r[instruction.rm];
@@ -687,7 +692,7 @@ void step(void)
     case OP_SUB:
         n = r[instruction.rn];
         m = r[instruction.rm];
-        if (instruction.instructionFormat != FMT_SUB_REG)
+        if (instruction.instructionFormat != FMT_ALU_REG3)
         {
             m = instruction.imm;
         }
@@ -762,7 +767,7 @@ void step(void)
         n = r[instruction.rn];
         m = r[instruction.rm] & 0xFF;
         int carry = C;
-        if (instruction.instructionFormat == FMT_LSL_IMM)
+        if (instruction.instructionFormat == FMT_SHIFT_IMM)
         {
             n = r[instruction.rm];
             m = instruction.imm;
@@ -796,7 +801,7 @@ void step(void)
         n = r[instruction.rn];
         m = r[instruction.rm] & 0xFF;
         carry = C;
-        if (instruction.instructionFormat == FMT_LSR_IMM)
+        if (instruction.instructionFormat == FMT_SHIFT_IMM)
         {
             n = r[instruction.rm];
             m = instruction.imm;
@@ -836,7 +841,7 @@ void step(void)
     case OP_ASR:
         n = r[instruction.rn];
         m = r[instruction.rm] & 0xFF;
-        if (instruction.instructionFormat == FMT_ASR_IMM)
+        if (instruction.instructionFormat == FMT_SHIFT_IMM)
         {
             n = r[instruction.rm];
             m = instruction.imm;

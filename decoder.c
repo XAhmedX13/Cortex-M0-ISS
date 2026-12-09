@@ -5,10 +5,9 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
 {
     (void)pc; // PC is used later when calculating branch targets
 
-    struct decodedInstruction instruction = {
-        .operation = OP_INVALID,
-        .encoding = hw,
-        .size = 2}; // initializing a new struct
+    struct decodedInstruction instruction = {.operation = OP_INVALID,
+                                             .encoding = hw,
+                                             .size = 2}; // initializing a new struct
 
     // 32-BIT THUMB INSTRUCTIONS
 
@@ -33,11 +32,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
             int32_t imm10 = hw & 0x3FF;  // Immediate from bits 9-0
             int32_t imm11 = hw2 & 0x7FF; // Immediate from bits 10-0
 
-            int32_t offset = (s << 24) |
-                             (i1 << 23) |
-                             (i2 << 22) |
-                             (imm10 << 12) |
-                             (imm11 << 1);
+            int32_t offset = (s << 24) | (i1 << 23) | (i2 << 22) | (imm10 << 12) | (imm11 << 1);
 
             if (s) // Negative branch offset
             {
@@ -76,7 +71,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // LSL Immediate
 
             instruction.operation = OP_LSL;
-            instruction.instructionFormat = FMT_LSL_IMM;
+            instruction.instructionFormat = FMT_SHIFT_IMM;
             instruction.rd = hw & 7;            // lower 3 bits
             instruction.rm = (hw >> 3) & 0x7;   // Extract Rm from bits 5-3
             instruction.imm = (hw >> 6) & 0x1F; // Extract immediate form bits 10-6
@@ -87,7 +82,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // LSR Immediate
 
             instruction.operation = OP_LSR;
-            instruction.instructionFormat = FMT_LSR_IMM;
+            instruction.instructionFormat = FMT_SHIFT_IMM;
             instruction.rd = hw & 7;            // lower 3 bits
             instruction.rm = (hw >> 3) & 0x7;   // Extract Rm from bits 5-3
             instruction.imm = (hw >> 6) & 0x1F; // Extract immediate form bits 10-6
@@ -104,7 +99,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // ASR Immediate
 
             instruction.operation = OP_ASR;
-            instruction.instructionFormat = FMT_ASR_IMM;
+            instruction.instructionFormat = FMT_SHIFT_IMM;
             instruction.rd = hw & 7;            // lower 3 bits
             instruction.rm = (hw >> 3) & 0x7;   // Extract Rm from bits 5-3
             instruction.imm = (hw >> 6) & 0x1F; // Extract immediate form bits 10-6
@@ -121,7 +116,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // ADD register T1
 
             instruction.operation = OP_ADD;
-            instruction.instructionFormat = FMT_ADD_REG;
+            instruction.instructionFormat = FMT_ALU_REG3;
             instruction.rd = hw & 7;          // lower 3 bits
             instruction.rn = (hw >> 3) & 0x7; // Extract Rn from bits 5-3
             instruction.rm = (hw >> 6) & 0x7; // Extract Rm from bits 8-6
@@ -132,7 +127,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // SUB Register T1
 
             instruction.operation = OP_SUB;
-            instruction.instructionFormat = FMT_SUB_REG;
+            instruction.instructionFormat = FMT_ALU_REG3;
             instruction.rd = hw & 7;          // lower 3 bits
             instruction.rn = (hw >> 3) & 0x7; // Extract Rn from bits 5-3
             instruction.rm = (hw >> 6) & 0x7; // Extract Rm from bits 8-6
@@ -143,7 +138,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // ADD Immediate 3 bit
 
             instruction.operation = OP_ADD;
-            instruction.instructionFormat = FMT_ADD_IMM3;
+            instruction.instructionFormat = FMT_ALU_IMM3;
             instruction.rd = hw & 7;           // lower 3 bits
             instruction.rn = (hw >> 3) & 0x7;  // Extract Rn from bits 5-3
             instruction.imm = (hw >> 6) & 0x7; // Extract Imm from bits 8-6
@@ -153,7 +148,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // SUB Immediate 3 bit
 
             instruction.operation = OP_SUB;
-            instruction.instructionFormat = FMT_SUB_IMM3;
+            instruction.instructionFormat = FMT_ALU_IMM3;
             instruction.rd = hw & 7;           // lower 3 bits
             instruction.rn = (hw >> 3) & 0x7;  // Extract Rn from bits 5-3
             instruction.imm = (hw >> 6) & 0x7; // Extract Imm from bits 8-6
@@ -185,7 +180,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // ADD Immediate 8 bit
 
             instruction.operation = OP_ADD;
-            instruction.instructionFormat = FMT_ADD_IMM8;
+            instruction.instructionFormat = FMT_ALU_IMM8;
             instruction.rd = (hw >> 8) & 0x7; // Extract Rd from bits 10-8
             instruction.rn = (hw >> 8) & 0x7; // Extract Rn from bits 10-8
             instruction.imm = hw & 0xFF;      // Extract Imm from bits 7-0
@@ -196,7 +191,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
         { // SUB Immediate 8 bit
 
             instruction.operation = OP_SUB;
-            instruction.instructionFormat = FMT_SUB_IMM8;
+            instruction.instructionFormat = FMT_ALU_IMM8;
             instruction.rd = (hw >> 8) & 0x7; // Extract Rd from bits 10-8
             instruction.rn = (hw >> 8) & 0x7; // Extract Rn from bits 10-8
             instruction.imm = hw & 0xFF;      // Extract Imm from bits 7-0
@@ -233,7 +228,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
 
         case 0x2: // LSL register: shift Rdn left by Rm
             instruction.operation = OP_LSL;
-            instruction.instructionFormat = FMT_REG_SHIFT;
+            instruction.instructionFormat = FMT_REG2;
             instruction.rd = hw & 7;          // lower 3 bits
             instruction.rn = hw & 7;          // lower 3 bits
             instruction.rm = (hw >> 3) & 0x7; // Extract Rm from bits 5-3
@@ -242,7 +237,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
 
         case 0x3: // LSR register: shift Rdn right by Rm
             instruction.operation = OP_LSR;
-            instruction.instructionFormat = FMT_REG_SHIFT;
+            instruction.instructionFormat = FMT_REG2;
             instruction.rd = hw & 7;          // lower 3 bits
             instruction.rn = hw & 7;          // lower 3 bits
             instruction.rm = (hw >> 3) & 0x7; // Extract Rm from bits 5-3
@@ -251,7 +246,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
 
         case 0x4: // ASR register: arithmetic shift Rdn by Rm
             instruction.operation = OP_ASR;
-            instruction.instructionFormat = FMT_REG_SHIFT;
+            instruction.instructionFormat = FMT_REG2;
             instruction.rd = hw & 7;          // lower 3 bits
             instruction.rn = hw & 7;          // lower 3 bits
             instruction.rm = (hw >> 3) & 0x7; // Extract Rm from bits 5-3
@@ -278,7 +273,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
 
         case 0x7: // ROR register rotate Rdn by Rm
             instruction.operation = OP_ROR;
-            instruction.instructionFormat = FMT_REG_SHIFT;
+            instruction.instructionFormat = FMT_REG2;
             instruction.rd = hw & 7;          // lower 3 bits
             instruction.rn = hw & 7;          // lower 3 bits
             instruction.rm = (hw >> 3) & 0x7; // Extract Rm from bits 5-3

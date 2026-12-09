@@ -4,8 +4,8 @@
 enum op
 { // opcode for the operationS
 
-    OP_INVALID,   // INVALID OPCODE
-    OP_UNDEFINED, // REAL INSTRUCTION BUT NOT IMPLEMENTED
+    OP_INVALID,   // Initial state before decoding
+    OP_UNDEFINED, // Unsupported or undefined instruction encoding
 
     // move instructions
     OP_MOV,
@@ -73,49 +73,42 @@ enum format
 {
 
     FMT_INVALID, // INVALID FORMAT
-    FMT_IMM8,    // 8 bit Immediate format
 
-    FMT_LSL_IMM, // Logical shift left immediate
-    FMT_LSL_REG, // logical shift left by register
+    // immediate operations
+    FMT_IMM8,      // 8 bit Immediate format
+    FMT_SHIFT_IMM, // shift register by immediate
+    FMT_ALU_IMM3,  // arthemitic with 3 bits immediate
+    FMT_ALU_IMM8,  // arthemitic with 8 bits immediate
+    FMT_CMP_IMM8,  // compare 8 bit immediate
 
-    FMT_LSR_IMM, // Logical shift right immediate
-    FMT_LSR_REG, // logical Shoft right by register
-
-    FMT_ASR_IMM, // Arithmetic Shift Right immediate
-    FMT_ASR_REG, // Arithmetic Shift Right register
-
-    FMT_ADD_REG,       // Add register
-    FMT_ADD_IMM3,      // Add immediate Of size 3
-    FMT_ADD_IMM8,      // Add immediate Of size 8
-    FMT_ADD_SP_PC_IMM, // Add scaled immediate to SP or aligned PC
-
-    FMT_SUB_REG,  // Sub register
-    FMT_SUB_IMM3, // sub immediate Of size 3
-    FMT_SUB_IMM8, // sub immediate Of size 8
-
-    FMT_CMP_IMM8, // compare 8 bit immediate
-
-    FMT_MOV_REG,  // Mov register T1
-    FMT_MOVS_REG, // Movs register T2
-
+    // register operations
     FMT_REG2,        // Rd is also the first source register
-    FMT_REG_SHIFT,   // Register-controlled shift or rotate
+    FMT_MOV_REG,     // Mov register T1
+    FMT_MOVS_REG,    // Movs register T2
+    FMT_ALU_REG3,    // three register arithemitic
     FMT_COMPARE_REG, // Two source registers, flags only
     FMT_REG_UNARY,   // Destination and one source register
 
-    FMT_BRANCH_REG,
+    // special register and arthemitic
+    FMT_ADD_SP_PC_IMM, // Add scaled immediate to SP or aligned PC
+    FMT_SP_IMM,
 
+    // memory operations
     FMT_MEM_REG,
     FMT_MEM_IMM,
     FMT_MEM_SP,
     FMT_MEM_LITERAL,
-    FMT_SP_IMM,
     FMT_MEM_MULTIPLE,
     FMT_PUSH_POP,
-    FMT_NOP,
+
+    // branch formats
+    FMT_BRANCH_REG,
     FMT_BRANCH_COND,
     FMT_BRANCH_UNCOND,
     FMT_BRANCH_LINK,
+
+    // other formats
+    FMT_NOP,
     FMT_SVC,
     FMT_UDF
 };

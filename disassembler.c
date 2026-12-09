@@ -3,9 +3,8 @@
 #include <string.h>
 #include "disassembler.h"
 
-static const char *registerNames[] = {
-    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
-    "r8", "r9", "r10", "r11", "r12", "sp", "lr", "pc"};
+static const char *registerNames[] = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
+                                      "r8", "r9", "r10", "r11", "r12", "sp", "lr", "pc"};
 
 // Get the instruction name
 static const char *getName(enum op operation)
@@ -127,10 +126,8 @@ static void getRegisters(uint16_t list, char *buffer)
 }
 
 // Convert decoded instruction into assembly text
-void disassemble(struct decodedInstruction instruction,
-                 uint32_t pc,
-                 char *buffer,
-                 size_t bufferSize)
+void disassemble(struct decodedInstruction instruction, uint32_t pc,
+                 char *buffer, size_t bufferSize)
 {
     if (buffer == NULL || bufferSize == 0)
         return;
@@ -138,8 +135,7 @@ void disassemble(struct decodedInstruction instruction,
     if (instruction.operation == OP_UNDEFINED ||
         instruction.operation == OP_INVALID)
     {
-        snprintf(buffer, bufferSize, "%s",
-                 getName(instruction.operation));
+        snprintf(buffer, bufferSize, "%s", getName(instruction.operation));
         return;
     }
 
@@ -148,8 +144,7 @@ void disassemble(struct decodedInstruction instruction,
     char registers[96];
 
     // Check register numbers
-    if (instruction.rd < 0 || instruction.rd > 15 ||
-        instruction.rn < 0 || instruction.rn > 15 ||
+    if (instruction.rd < 0 || instruction.rd > 15 || instruction.rn < 0 || instruction.rn > 15 ||
         instruction.rm < 0 || instruction.rm > 15)
     {
         snprintf(buffer, bufferSize, "invalid");
@@ -167,27 +162,22 @@ void disassemble(struct decodedInstruction instruction,
                  rd, (unsigned)instruction.imm);
         break;
 
-    case FMT_LSL_IMM:
-    case FMT_LSR_IMM:
-    case FMT_ASR_IMM:
+    case FMT_SHIFT_IMM:
         snprintf(buffer, bufferSize, "%s%s %s, %s, #%u",
                  name, s, rd, rm, (unsigned)instruction.imm);
         break;
 
-    case FMT_ADD_REG:
-    case FMT_SUB_REG:
+    case FMT_ALU_REG3:
         snprintf(buffer, bufferSize, "%s%s %s, %s, %s",
                  name, s, rd, rn, rm);
         break;
 
-    case FMT_ADD_IMM3:
-    case FMT_SUB_IMM3:
+    case FMT_ALU_IMM3:
         snprintf(buffer, bufferSize, "%s%s %s, %s, #%u",
                  name, s, rd, rn, (unsigned)instruction.imm);
         break;
 
-    case FMT_ADD_IMM8:
-    case FMT_SUB_IMM8:
+    case FMT_ALU_IMM8:
         snprintf(buffer, bufferSize, "%s%s %s, #%u",
                  name, s, rd, (unsigned)instruction.imm);
         break;
@@ -198,8 +188,7 @@ void disassemble(struct decodedInstruction instruction,
         break;
 
     case FMT_MOV_REG:
-        // MOV r8, r8 is also a NOP alias
-        if (instruction.encoding == 0x46C0)
+        if (instruction.encoding == 0x46C0) // Objdump's NOP alias: MOV r8, r8
             snprintf(buffer, bufferSize, "nop");
         else
             snprintf(buffer, bufferSize, "%s %s, %s",
@@ -216,14 +205,6 @@ void disassemble(struct decodedInstruction instruction,
         else
             snprintf(buffer, bufferSize, "%s%s %s, %s",
                      name, s, rd, rm);
-        break;
-
-    case FMT_REG_SHIFT:
-    case FMT_LSL_REG:
-    case FMT_LSR_REG:
-    case FMT_ASR_REG:
-        snprintf(buffer, bufferSize, "%s%s %s, %s",
-                 name, s, rd, rm);
         break;
 
     case FMT_COMPARE_REG:
@@ -302,11 +283,8 @@ void disassemble(struct decodedInstruction instruction,
 
     case FMT_BRANCH_COND:
     {
-        static const char *conditions[] = {
-            "eq", "ne", "cs", "cc",
-            "mi", "pl", "vs", "vc",
-            "hi", "ls", "ge", "lt",
-            "gt", "le"};
+        static const char *conditions[] = {"eq", "ne", "cs", "cc", "mi", "pl", "vs",
+                                           "vc", "hi", "ls", "ge", "lt", "gt", "le"};
 
         if (instruction.condition < 0 ||
             instruction.condition > 13)
