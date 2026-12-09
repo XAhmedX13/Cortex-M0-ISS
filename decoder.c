@@ -10,7 +10,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
                                              .size = 2}; // initializing a new struct
 
     // 32-BIT THUMB INSTRUCTIONS
-
+    // Prefix: 11101, 11110, or 11111
     if ((hw >> 11) >= 0x1D) // 32-bit Thumb instruction
     {
         instruction.size = 4;
@@ -50,6 +50,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 1: SHIFT / ADD / SUB / MOV / CMP
+    // Prefix: 00 (bits 15-14)
 
     else if ((hw & 0xC000) == 0x0000)
     {
@@ -200,6 +201,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 2: DATA PROCESSING
+    // Prefix: 010000 (bits 15-10)
 
     else if ((hw & 0xFC00) == 0x4000)
     {
@@ -350,6 +352,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 3: SPECIAL DATA / BX / BLX
+    // Prefix: 010001 (bits 15-10)
 
     else if ((hw & 0xFC00) == 0x4400)
     { // opcode 0100 01
@@ -524,6 +527,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 5: ADR / ADD SP-RELATIVE
+    // Prefix: 1010 (bits 15-12)
 
     else if ((hw & 0xF000) == 0xA000) // ADR / ADD SP-RELATIVE
     {
@@ -535,6 +539,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 6: MISCELLANEOUS
+    // Prefix: 1011 (bits 15-12)
 
     else if ((hw & 0xF000) == 0xB000) // Miscellaneous instructions
     {
@@ -640,6 +645,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 7: MULTIPLE LOAD / STORE
+    // Prefix: 1100 (bits 15-12)
 
     else if ((hw & 0xF000) == 0xC000) // Load and store multiple
     {
@@ -650,6 +656,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 8: CONDITIONAL BRANCH / SVC
+    // Prefix: 1101 (bits 15-12)
 
     else if ((hw & 0xF000) == 0xD000) // conditional B, SVC, and undefined
     {
@@ -679,6 +686,7 @@ struct decodedInstruction decode(uint16_t hw, uint16_t hw2, uint32_t pc)
     }
 
     // GROUP 9: UNCONDITIONAL BRANCH
+    // Prefix: 11100 (bits 15-11)
 
     else if ((hw & 0xF800) == 0xE000) // B unconditional
     {
