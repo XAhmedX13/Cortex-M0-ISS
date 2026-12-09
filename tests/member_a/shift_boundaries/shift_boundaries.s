@@ -3,7 +3,12 @@
 .thumb
 .global main
 .thumb_func
+.section .vectors, "a"
+.word 0x20040000 @ Initial stack pointer
+.word main       @ Thumb reset vector
+
 .text
+.thumb_func
 main:
     @ LSRS by 0
     ldr r0, =0x80000000
