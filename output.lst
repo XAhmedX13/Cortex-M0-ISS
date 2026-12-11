@@ -1,0 +1,75 @@
+00000000  00000420                            7:     .word 0x20040000        @ initial sp: top of RAM
+00000004  01010000                            8:     .word _start            @ reset vector
+00000100  1948                                14:     ldr r0, =msg1
+00000102  11df                                15:     svc #0x11               @ PUTS
+00000104  15df                                16:     svc #0x15               @ GETINT -> r0
+00000106  0400                                17:     movs r4, r0             @ r4 = first value
+00000108  1848                                19:     ldr r0, =msg2
+0000010a  11df                                20:     svc #0x11
+0000010c  15df                                21:     svc #0x15
+0000010e  0500                                22:     movs r5, r0             @ r5 = last value
+00000110  1748                                24:     ldr r0, =msg3
+00000112  11df                                25:     svc #0x11
+00000114  15df                                26:     svc #0x15
+00000116  0600                                27:     movs r6, r0             @ r6 = step
+00000118  2000                                29:     movs r0, r4             @ r0 = first
+0000011a  2900                                30:     movs r1, r5             @ r1 = last
+0000011c  3200                                31:     movs r2, r6             @ r2 = step
+0000011e  00f00cf8                            32:     bl calc_range           @ returns r0 = count, r1 = sum
+00000122  0400                                34:     movs r4, r0             @ r4 = count
+00000124  0d00                                35:     movs r5, r1             @ r5 = sum
+00000126  1348                                38:     ldr r0, =out_count
+00000128  11df                                39:     svc #0x11
+0000012a  2000                                40:     movs r0, r4
+0000012c  12df                                41:     svc #0x12               @ PUTINT
+0000012e  1248                                44:     ldr r0, =out_sum
+00000130  11df                                45:     svc #0x11
+00000132  2800                                46:     movs r0, r5
+00000134  12df                                47:     svc #0x12
+00000136  0020                                50:     movs r0, #0
+00000138  00df                                51:     svc #0x00               @ EXIT
+0000013a  10b4                                58:     push {r4}               @ save r4 (callee-saved); it holds count
+0000013c  0023                                59:     movs r3, #0             @ r3 = sum = 0
+0000013e  0024                                60:     movs r4, #0             @ r4 = count = 0
+00000140  002a                                62:     cmp r2, #0
+00000142  01dc                                63:     bgt posloop             @ if step > 0, go to posloop
+00000144  06db                                64:     blt negloop             @ if step < 0, go to negloop
+00000146  0be0                                65:     b done                  @ if step == 0, exit immediately
+00000148  8842                                68:     cmp r0, r1
+0000014a  09dc                                69:     bgt done                @ if current > last, done
+0000014c  0134                                70:     adds r4, #1             @ count++
+0000014e  1b18                                71:     adds r3, r3, r0         @ sum += current
+00000150  8018                                72:     adds r0, r0, r2         @ current += step
+00000152  f9e7                                73:     b posloop
+00000154  8842                                76:     cmp r0, r1
+00000156  03db                                77:     blt done                @ if current < last, done
+00000158  0134                                78:     adds r4, #1             @ count++
+0000015a  1b18                                79:     adds r3, r3, r0         @ sum += current
+0000015c  8018                                80:     adds r0, r0, r2         @ current += step
+0000015e  f9e7                                81:     b negloop
+00000160  2000                                84:     movs r0, r4             @ r0 = count
+00000162  1900                                85:     movs r1, r3             @ r1 = sum
+00000164  10bc                                86:     pop {r4}                @ restore r4
+00000166  7047                                87:     bx lr                   @ return to caller
+0000017c  456e746572207468652066697273742076616c756520696e20612072616e67653a0a00  90: msg1:      .asciz "Enter the first value in a range:\n"
+0000019f  456e74657220746865206c6173742076616c756520696e207468652072616e67653a0a00  91: msg2:      .asciz "Enter the last value in the range:\n"
+000001c3  456e746572207468652073746570206f66207468652072616e67653a0a00  92: msg3:      .asciz "Enter the step of the range:\n"
+000001e1  436f756e743a2000                    93: out_count: .asciz "Count: "
+000001e9  0a53756d3a2000                      94: out_sum:   .asciz "\nSum: "
+00000168  7c010000                            14:     ldr r0, =msg1
+0000016c  9f010000                            19:     ldr r0, =msg2
+00000170  c3010000                            24:     ldr r0, =msg3
+00000174  e1010000                            38:     ldr r0, =out_count
+00000178  e9010000                            44:     ldr r0, =out_sum
+
+Symbol table:
+_start           0x00000100 T
+calc_range       0x0000013a T
+done             0x00000160
+msg1             0x0000017c
+msg2             0x0000019f
+msg3             0x000001c3
+negloop          0x00000154
+out_count        0x000001e1
+out_sum          0x000001e9
+posloop          0x00000148
